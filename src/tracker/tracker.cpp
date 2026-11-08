@@ -1,5 +1,6 @@
 #include <algorithm> // For std::clamp
 #include <chrono>    // For high-resolution timing
+#include <cstdlib>   // For setenv
 #include <errno.h>
 #include <opencv2/core/ocl.hpp>
 #include <opencv2/opencv.hpp>
@@ -174,6 +175,16 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
 
   unsigned int detected_width = 0;
   unsigned int detected_height = 0;
+
+  // Bound each frame read so a stalled producer cannot pin the capture
+  // thread past its stop flag. The V4L2 backend opens the device
+  // O_NONBLOCK and waits in select() for up to
+  // OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT seconds (default 10) per read. With
+  // a 1 s bound a stalled read() returns an empty frame and the loop
+  // re-checks m_process/m_tracking_session. The variable is read once by
+  // OpenCV on the first frame ioctl, so it must be set before open();
+  // overwrite=0 keeps an operator-set value.
+  setenv("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "1", 0);
 
   video_capture.open(video_path.c_str(), cv::CAP_V4L2);
   if (!video_capture.isOpened()) {
