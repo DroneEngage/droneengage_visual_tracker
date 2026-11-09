@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-#include "../de_common/helpers/obs.hpp"
+#include "../de_common/de_libs/obs.hpp"
 #include "../de_common/helpers/json_nlohmann.hpp"
 
 namespace de

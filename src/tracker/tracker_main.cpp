@@ -8,7 +8,7 @@
 #include "../de_common/de_databus/messages.hpp"
 #include "../de_common/helpers/colors.hpp"
 #include "../de_common/helpers/helpers.hpp"
-#include "../de_common/helpers/overlay_target.hpp"
+#include "../de_common/de_libs/overlay_target.hpp"
 #include "tracker.hpp"
 #include "tracker_main.hpp"
 #include "tracker_capabilities.hpp"
