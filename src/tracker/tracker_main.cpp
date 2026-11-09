@@ -896,10 +896,10 @@ void CTrackerMain::publishCapabilityState() {
   m_tracker_facade.publishState(
       de::tracker::visualTrackerNamespace(m_cam_id),
       Json_de::object(
-          {{"cam_id", m_cam_id},
-           {"tracking", trackingStateName(m_tracker_status)},
-           {"ai", aiStateName(m_ai_tracker_status)},
-           {"lock", lock_state}}));
+          {{de::tracker::TRK_CAP_CAM_ID, m_cam_id},
+           {de::tracker::TRK_CAP_TRACKING, trackingStateName(m_tracker_status)},
+           {de::tracker::TRK_CAP_AI, aiStateName(m_ai_tracker_status)},
+           {de::tracker::TRK_CAP_LOCK, lock_state}}));
 }
 
 /**
@@ -973,8 +973,8 @@ Json_de CTrackerMain::onCapabilityInvoke(const std::string &id,
   (void)id;
   (void)ns;
 
-  if (act == "start") {
-    const std::string cls = params.value("class", "");
+  if (act == de::tracker::TRK_CAP_ACTION_START) {
+    const std::string cls = params.value(de::tracker::TRK_CAP_CLASS, "");
 
     // resolve the class name to its index in the AI module's list
     int index = -1;
@@ -1008,30 +1008,30 @@ Json_de CTrackerMain::onCapabilityInvoke(const std::string &id,
     // the AI module re-broadcasts its class list so de_mavlink's detect
     // projector can map the selected index to a name
     requestAIClassList();
-    return Json_de::object({{"started", true}, {"class", cls}, {"index", index}});
+    return Json_de::object({{"started", true}, {de::tracker::TRK_CAP_CLASS, cls}, {"index", index}});
   }
 
-  if (act == "stop") {
+  if (act == de::tracker::TRK_CAP_ACTION_STOP) {
     m_tracker_facade.sendAIRecognitionAction(
         Json_de::object({{"a", TrackingTarget_ACTION_AI_Recognition_DISABLE}}));
     return Json_de::object({{"stopped", true}});
   }
 
-  if (act == "lock" || act == "unlock") {
+  if (act == de::tracker::TRK_CAP_ACTION_LOCK || act == de::tracker::TRK_CAP_ACTION_UNLOCK) {
     // MP-0217: a cam routing hint that names another tracker is refused
     // here too - the invoke should never have reached this instance
-    if (params.contains("cam") && params["cam"].is_string()
-        && !params["cam"].get<std::string>().empty()
-        && params["cam"].get<std::string>() != m_cam_id) {
-      err = "cam '" + params["cam"].get<std::string>() +
+    if (params.contains(de::tracker::TRK_CAP_CAM) && params[de::tracker::TRK_CAP_CAM].is_string()
+        && !params[de::tracker::TRK_CAP_CAM].get<std::string>().empty()
+        && params[de::tracker::TRK_CAP_CAM].get<std::string>() != m_cam_id) {
+      err = "cam '" + params[de::tracker::TRK_CAP_CAM].get<std::string>() +
             "' does not match this tracker (cam_id '" + m_cam_id + "')";
       return Json_de::object();
     }
   }
 
-  if (act == "lock") {
-    const bool has_trk = params.contains("trk") && params["trk"].is_number_integer();
-    const bool has_cls = params.contains("class") && params["class"].is_string();
+  if (act == de::tracker::TRK_CAP_ACTION_LOCK) {
+    const bool has_trk = params.contains(de::tracker::TRK_CAP_TRK) && params[de::tracker::TRK_CAP_TRK].is_number_integer();
+    const bool has_cls = params.contains(de::tracker::TRK_CAP_CLASS) && params[de::tracker::TRK_CAP_CLASS].is_string();
     if (has_trk == has_cls) {
       err = "lock needs exactly one of trk or class";
       return Json_de::object();
@@ -1043,27 +1043,27 @@ Json_de CTrackerMain::onCapabilityInvoke(const std::string &id,
       m_tracker_facade.sendTrackingTargetStatus(std::string(""), m_tracker_status);
     }
 
-    if (has_trk) lockTrk(params["trk"].get<int64_t>());
-    else lockClass(params["class"].get<std::string>());
+    if (has_trk) lockTrk(params[de::tracker::TRK_CAP_TRK].get<int64_t>());
+    else lockClass(params[de::tracker::TRK_CAP_CLASS].get<std::string>());
 
-    return Json_de::object({{"lock", [this]() { std::lock_guard<std::mutex> l(m_lock_mutex); return m_lock.describe(); }()}});
+    return Json_de::object({{de::tracker::TRK_CAP_LOCK, [this]() { std::lock_guard<std::mutex> l(m_lock_mutex); return m_lock.describe(); }()}});
   }
 
-  if (act == "unlock") {
+  if (act == de::tracker::TRK_CAP_ACTION_UNLOCK) {
     unlock();
-    return Json_de::object({{"lock", "none"}});
+    return Json_de::object({{de::tracker::TRK_CAP_LOCK, "none"}});
   }
 
-  if (act != "track") {
+  if (act != de::tracker::TRK_CAP_ACTION_TRACK) {
     err = "unknown action visual_tracker." + act;
     return Json_de::object();
   }
 
-  const Json_de &target = params["target"];
-  const float x = target["x"].get<float>();
-  const float y = target["y"].get<float>();
-  const float w = target["w"].get<float>();
-  const float h = target["h"].get<float>();
+  const Json_de &target = params[de::tracker::TRK_CAP_TARGET];
+  const float x = target[de::tracker::TRK_CAP_X].get<float>();
+  const float y = target[de::tracker::TRK_CAP_Y].get<float>();
+  const float w = target[de::tracker::TRK_CAP_W].get<float>();
+  const float h = target[de::tracker::TRK_CAP_H].get<float>();
 
   // startTrackingRect() is a no-op while the tracker is stopped
   if (m_tracker_status == TrackingTarget_STATUS_TRACKING_STOPPED)
@@ -1071,5 +1071,5 @@ Json_de CTrackerMain::onCapabilityInvoke(const std::string &id,
 
   startTrackingRect(x, y, w, h, getAiPriority());
 
-  return Json_de::object({{"tracking", trackingStateName(m_tracker_status)}});
+  return Json_de::object({{de::tracker::TRK_CAP_TRACKING, trackingStateName(m_tracker_status)}});
 }
