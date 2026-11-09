@@ -5,7 +5,7 @@
  * @brief Lock-on target selection for de_tracker (pure logic, no video).
  *
  * The perception stack publishes confirmed observations that carry a stable
- * "trk" (de_common helpers/obs.hpp). de_tracker does no filtering of its
+ * "trk" (de_common de_libs/obs.hpp). de_tracker does no filtering of its
  * own: it is told WHICH track to hold and seeds its pixel tracker from that
  * observation's box.
  *
@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-#include "../de_common/helpers/obs.hpp"
+#include "../de_common/de_libs/obs.hpp"
 #include "../de_common/helpers/json_nlohmann.hpp"
 
 namespace de
