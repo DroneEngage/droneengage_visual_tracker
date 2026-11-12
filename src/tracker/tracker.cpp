@@ -537,6 +537,8 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
                 << " Captured an empty frame. Stopping tracking. (Failure "
                 << m_consecutive_read_failures << "/" << MAX_READ_FAILURES << ")"
                 << _NORMAL_CONSOLE_TEXT_ << std::endl;
+      if (m_tracking_session != session)
+        break;  // superseded session: do not clear the new session's lock state
       if (m_callback_tracker)
         m_callback_tracker->onTrackStatusChanged(
             TrackingTarget_STATUS_TRACKING_STOPPED);
