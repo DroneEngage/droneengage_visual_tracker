@@ -79,7 +79,7 @@ bool CTrackerMain::init() {
       m_output_video_device,
       m_frames_to_skip_between_messages, m_frame_to_skip_between_track_process,
       m_desired_input_width, m_desired_input_height, m_crosshair,
-      m_de_camera_draw);
+      m_de_camera_draw, m_max_template_fraction);
   if (ok == false) {
     std::cout << _ERROR_CONSOLE_BOLD_TEXT_
               << "FATAL ERROR:" << _INFO_CONSOLE_TEXT
@@ -162,10 +162,25 @@ void CTrackerMain::reloadParametersIfConfigChanged() {
                   << std::endl;
   }
 
+  // Template cap (CA-0045): a seed box covering more than this fraction of
+  // the frame area is tracked on a downscaled copy, which bounds the
+  // CSRT/KCF working set. Only (0,1) is meaningful: <=0 disables the cap
+  // and >=1 can never trigger (a box cannot exceed the frame).
+  if (tracking.contains("max_template_fraction") &&
+      tracking["max_template_fraction"].is_number()) {
+    m_max_template_fraction = std::clamp(
+        tracking["max_template_fraction"].get<double>(), 0.0, 1.0);
+    std::cout << _LOG_CONSOLE_BOLD_TEXT
+              << "Using max_template_fraction:" << _INFO_CONSOLE_BOLD_TEXT
+              << m_max_template_fraction << _NORMAL_CONSOLE_TEXT_
+              << std::endl;
+  }
+
   // m_tracker is null during the first read inside init(); the value is
   // passed to CTracker::init there. On later config reloads propagate it.
   if (m_tracker) {
     m_tracker->setCameraDraw(m_de_camera_draw);
+    m_tracker->setMaxTemplateFraction(m_max_template_fraction);
   }
 
   

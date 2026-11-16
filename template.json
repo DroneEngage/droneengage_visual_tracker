@@ -123,6 +123,14 @@
                         "defaultvalue": false,
                         "optional": true,
                         "desc": "Send tracking rectangle to de_camera overlay instead of drawing locally"
+                    },
+                    "max_template_fraction": {
+                        "fieldName": "max_template_fraction",
+                        "order":7,
+                        "type": "number",
+                        "defaultvalue": 0.25,
+                        "optional": true,
+                        "desc": "Max frame-area fraction the tracked box may cover before the track input is downscaled (0 = off)"
                     }
                 }
             }

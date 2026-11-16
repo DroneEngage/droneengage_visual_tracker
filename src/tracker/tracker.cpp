@@ -1,5 +1,6 @@
 #include <algorithm> // For std::clamp
 #include <chrono>    // For high-resolution timing
+#include <cmath>     // For std::sqrt
 #include <cstdlib>   // For setenv
 #include <errno.h>
 #include <opencv2/core/ocl.hpp>
@@ -148,7 +149,8 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
                     uint16_t frames_to_skip_between_messages,
                     uint16_t frame_to_skip_between_track_process,
                     int desired_input_width, int desired_input_height,
-                    bool crosshair, bool de_camera_draw) {
+                    bool crosshair, bool de_camera_draw,
+                    double max_template_fraction) {
 
   // Enable OpenCV OpenCL acceleration if available for operations like cvtColor
   cv::ocl::setUseOpenCL(true);
@@ -166,6 +168,7 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
   m_frame_to_skip_between_track_process = frame_to_skip_between_track_process;
   m_crosshair = crosshair;
   m_de_camera_draw = de_camera_draw;
+  m_max_template_fraction = max_template_fraction;
 
   m_process = false;
   m_active_tracker = tracker_type;
@@ -291,6 +294,10 @@ void CTracker::setCameraDraw(const bool de_camera_draw) {
     clearCameraOverlayShape();
   }
   m_de_camera_draw = de_camera_draw;
+}
+
+void CTracker::setMaxTemplateFraction(const double max_template_fraction) {
+  m_max_template_fraction = max_template_fraction;
 }
 
 void CTracker::clearCameraOverlayShape() {
@@ -434,8 +441,11 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   // Pre-allocate Mats to avoid re-allocations in the loop
   // 'frame' will store the captured video frame (BGR)
   // 'yuv_frame' will store the converted YUV frame for streaming
+  // 'track_frame' holds the downscaled copy the tracker backend works on
+  // when the template cap is active (unused at scale 1.0)
   cv::Mat frame;
   cv::Mat yuv_frame;
+  cv::Mat track_frame;
 
   // --- Frame Rate Control Variables ---
   const std::chrono::milliseconds target_frame_time_ms(1000 / m_target_fps);
@@ -475,7 +485,33 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   float scaled_y =
       std::clamp(y * m_image_height, 0.0f, m_image_height - scaled_height);
 
-  cv::Rect2d bbox_2d(scaled_x, scaled_y, scaled_width, scaled_height);
+  // Template cap (CA-0045): the backend's working set grows with the seed
+  // box pixels, so a near-full-frame box is the dominant RSS consumer. When
+  // the seed box covers more than m_max_template_fraction of the frame
+  // area, the tracker runs on a copy of the frame downscaled by
+  // template_scale = sqrt(cap / area) - the seed box still covers the same
+  // fraction of the tracker's input, but its pixel count is bounded to
+  // cap x frame_area. Coordinates are mapped back on the way out, so the
+  // wire stays in full-frame normalized 0..1. At template_scale == 1.0
+  // (cap off or box under the threshold) the tracker gets `frame`
+  // unchanged, same as before.
+  float template_scale = 1.0f;
+  const float seed_area_fraction = w * h;
+  if (m_max_template_fraction > 0.0 &&
+      seed_area_fraction > m_max_template_fraction) {
+    // floor: degenerate caps still leave the tracker a usable input size
+    template_scale = std::clamp<float>(
+        std::sqrt(m_max_template_fraction / seed_area_fraction), 0.1f, 1.0f);
+    std::cout << _INFO_CONSOLE_BOLD_TEXT << "template cap:" << _LOG_CONSOLE_TEXT
+              << " seed box area " << seed_area_fraction << " > "
+              << m_max_template_fraction << _INFO_CONSOLE_BOLD_TEXT
+              << " -> track scale " << _LOG_CONSOLE_TEXT << template_scale
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+  }
+  const float restore_scale = 1.0f / template_scale;
+
+  cv::Rect2d bbox_2d(scaled_x * template_scale, scaled_y * template_scale,
+                     scaled_width * template_scale, scaled_height * template_scale);
   cv::Rect bbox(bbox_2d);
 
   // Validate tracking rectangle based on dimensions and bounds, not position
@@ -490,10 +526,16 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
     // the only user of m_tracker/m_legacy_tracker.
     createTracker();
     // Re-initialize tracker with the new bounding box on the first frame
+    // (downscaled copy when the template cap is active)
+    if (template_scale < 1.0f) {
+      cv::resize(frame, track_frame, cv::Size(), template_scale, template_scale,
+                 cv::INTER_AREA);
+    }
+    const cv::Mat &seed_frame = (template_scale < 1.0f) ? track_frame : frame;
     if (m_islegacy)
-      m_legacy_tracker->init(frame, bbox_2d);
+      m_legacy_tracker->init(seed_frame, bbox_2d);
     else
-      m_tracker->init(frame, bbox);
+      m_tracker->init(seed_frame, bbox);
 
     if (m_callback_tracker)
       m_callback_tracker->onTrackStatusChanged(
@@ -560,8 +602,14 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
       // Update tracking status only when processed ---
       if (!should_skip_track_process) {
 
-        track_success = m_islegacy ? m_legacy_tracker->update(frame, bbox_2d)
-                                   : m_tracker->update(frame, bbox);
+        if (template_scale < 1.0f) {
+          cv::resize(frame, track_frame, cv::Size(), template_scale,
+                     template_scale, cv::INTER_AREA);
+        }
+        const cv::Mat &update_frame =
+            (template_scale < 1.0f) ? track_frame : frame;
+        track_success = m_islegacy ? m_legacy_tracker->update(update_frame, bbox_2d)
+                                   : m_tracker->update(update_frame, bbox);
         m_valid_track = track_success;
 
         // Report status change immediately after an update attempt
@@ -590,32 +638,49 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
           if (!should_skip_track_process && m_callback_tracker) {
             if (m_islegacy) {
               m_callback_tracker->onCameraOverlayRect(
-                  revScaleX(bbox_2d.x), revScaleY(bbox_2d.y),
-                  revScaleX(bbox_2d.width), revScaleY(bbox_2d.height));
+                  revScaleX(bbox_2d.x * restore_scale),
+                  revScaleY(bbox_2d.y * restore_scale),
+                  revScaleX(bbox_2d.width * restore_scale),
+                  revScaleY(bbox_2d.height * restore_scale));
             } else {
               m_callback_tracker->onCameraOverlayRect(
-                  revScaleX(bbox.x), revScaleY(bbox.y), revScaleX(bbox.width),
-                  revScaleY(bbox.height));
+                  revScaleX(bbox.x * restore_scale),
+                  revScaleY(bbox.y * restore_scale),
+                  revScaleX(bbox.width * restore_scale),
+                  revScaleY(bbox.height * restore_scale));
             }
             m_overlay_shape_drawn = true;
           }
         } else if (m_islegacy)
-          cv::rectangle(frame, bbox_2d, cv::Scalar(0, 0, 200), 2, 1);
+          cv::rectangle(
+              frame,
+              cv::Rect2d(bbox_2d.x * restore_scale, bbox_2d.y * restore_scale,
+                         bbox_2d.width * restore_scale,
+                         bbox_2d.height * restore_scale),
+              cv::Scalar(0, 0, 200), 2, 1);
         else
-          cv::rectangle(frame, bbox, cv::Scalar(0, 0, 200), 2, 1);
+          cv::rectangle(
+              frame,
+              cv::Rect(bbox.x * restore_scale, bbox.y * restore_scale,
+                       bbox.width * restore_scale, bbox.height * restore_scale),
+              cv::Scalar(0, 0, 200), 2, 1);
 
         const bool should_skip_message =
             (frame_counter % m_frames_to_skip_between_messages) != 0;
         if (!should_skip_track_process && m_callback_tracker) {
           if (m_islegacy) {
             m_callback_tracker->onTrack(
-                revScaleX(bbox_2d.x), revScaleY(bbox_2d.y),
-                revScaleX(bbox_2d.width), revScaleY(bbox_2d.height),
+                revScaleX(bbox_2d.x * restore_scale),
+                revScaleY(bbox_2d.y * restore_scale),
+                revScaleX(bbox_2d.width * restore_scale),
+                revScaleY(bbox_2d.height * restore_scale),
                 should_skip_message);
           } else {
             m_callback_tracker->onTrack(
-                revScaleX(bbox.x), revScaleY(bbox.y), revScaleX(bbox.width),
-                revScaleY(bbox.height), 
+                revScaleX(bbox.x * restore_scale),
+                revScaleY(bbox.y * restore_scale),
+                revScaleX(bbox.width * restore_scale),
+                revScaleY(bbox.height * restore_scale),
                 should_skip_message);
           }
         }

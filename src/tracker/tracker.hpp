@@ -98,7 +98,8 @@ public:
             uint16_t frames_to_skip_between_messages,
             uint16_t frame_to_skip_between_track_process,
             int desired_input_width = 0, int desired_input_height = 0,
-            bool crosshair = true, bool de_camera_draw = false);
+            bool crosshair = true, bool de_camera_draw = false,
+            double max_template_fraction = 0.0);
 
   bool uninit();
   void track(const float x, const float y, const float radius);
@@ -109,6 +110,7 @@ public:
   void pause();
   void stop();
   void setCameraDraw(const bool de_camera_draw);
+  void setMaxTemplateFraction(const double max_template_fraction);
   const std::string getActiveTracker() {
     return trackerTypes[(int)m_active_tracker];
   };
@@ -180,6 +182,9 @@ private:
   uint16_t m_camera_orientation = DEF_TRACK_ORIENTATION_DEG_0;
   bool m_crosshair = true;
   bool m_de_camera_draw = false;
+  // Max frame-area fraction a seed box may cover before the tracker's input
+  // is downscaled (bounds the CSRT/KCF working set); <=0 disables the cap.
+  double m_max_template_fraction = 0.0;
   bool m_overlay_shape_drawn = false;
   bool m_overlay_crosshair_drawn = false;
   bool m_overlay_failure_drawn = false;

@@ -212,6 +212,10 @@ namespace tracker
             int m_tracker_auto_csrt_min_mem_mb = 3072;
             bool m_crosshair = true;
             bool m_de_camera_draw = false;
+            // tracking.max_template_fraction: seed boxes covering more than
+            // this fraction of the frame area are tracked on a downscaled
+            // copy (bounds the backend working set); <=0 disables the cap
+            double m_max_template_fraction = 0.0;
 
             std::string m_source_video_device;
             std::string m_output_video_device;

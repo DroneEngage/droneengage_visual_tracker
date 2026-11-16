@@ -41,7 +41,10 @@
         "crosshair": false,
         // when true the tracking rectangle is sent to de_camera to draw it
         // using its internal overlay library instead of drawing it locally
-        "de_camera_draw": true
+        "de_camera_draw": true,
+        // max frame-area fraction a tracked box may cover before the track
+        // input is downscaled (bounds the CSRT/KCF working set); 0 = off
+        "max_template_fraction": 0.25
     },
     "advanced_tracking": {
         "frames_to_skip_between_messages": 2,
