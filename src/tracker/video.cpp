@@ -7,6 +7,7 @@
 #include <algorithm>     // For std::remove_if (used for trimming whitespace)
 #include <stdexcept>     // For std::runtime_error
 #include <vector>
+#include <atomic>
  #include <fcntl.h>
  #include <unistd.h>
  #include <sys/ioctl.h>
@@ -376,7 +377,12 @@ bool CFrameBusCapture::read (cv::Mat& frame)
     }
 }
 
-/** Ring-slot payload -> BGR frame for the tracking pipeline. */
+/**
+ * Ring-slot payload -> BGR frame for the tracking pipeline.
+ * The payload is copied out of shared memory first. The slot seqlock
+ * (seq_end vs seq) is read after the copy. A mismatch means the producer
+ * rewrote the slot during the copy: the frame is dropped (empty Mat).
+ */
 cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
 {
     if (view.header == nullptr || view.payload == nullptr)
@@ -384,74 +390,71 @@ cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
         return cv::Mat();
     }
 
-    const int width  = static_cast<int>(view.header->width);
-    const int height = static_cast<int>(view.header->height);
-    const int stride = static_cast<int>(view.header->stride);
+    // Read the header fields once; the producer may rewrite them.
+    const volatile de::framebus::FrameBusSlotHeader* hdr = view.header;
+    const int      width  = static_cast<int>(hdr->width);
+    const int      height = static_cast<int>(hdr->height);
+    const int      stride = static_cast<int>(hdr->stride);
+    const uint32_t format = hdr->format;
     if (width <= 0 || height <= 0 || stride < width)
     {
         return cv::Mat();
     }
 
-    switch (view.header->format)
+    size_t needed = 0;
+    int    rows   = height;
+    int    type   = CV_8UC1;
+    int    code   = 0;
+    switch (format)
     {
         case de::framebus::FRAME_FORMAT_NV21:
-        {
-            // Y plane (stride x height) then interleaved VU (stride x height/2)
-            if (view.payload_len < static_cast<size_t>(stride) * (height + height / 2))
-            {
-                return cv::Mat();
-            }
-            const cv::Mat yuv(height + height / 2, stride, CV_8UC1,
-                              const_cast<uint8_t*>(view.payload));
-            cv::Mat bgr;
-            cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_NV21);
-            return stride == width
-                   ? bgr
-                   : bgr(cv::Rect(0, 0, width, height)).clone();
-        }
+            rows = height + height / 2; code = cv::COLOR_YUV2BGR_NV21; break;
         case de::framebus::FRAME_FORMAT_YV12:
-        {
-            if (view.payload_len < static_cast<size_t>(stride) * (height + height / 2))
-            {
-                return cv::Mat();
-            }
-            const cv::Mat yuv(height + height / 2, stride, CV_8UC1,
-                              const_cast<uint8_t*>(view.payload));
-            cv::Mat bgr;
-            cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_YV12);
-            return stride == width
-                   ? bgr
-                   : bgr(cv::Rect(0, 0, width, height)).clone();
-        }
+            rows = height + height / 2; code = cv::COLOR_YUV2BGR_YV12; break;
         case de::framebus::FRAME_FORMAT_GRAY8:
-        {
-            if (view.payload_len < static_cast<size_t>(stride) * height)
-            {
-                return cv::Mat();
-            }
-            const cv::Mat gray(height, stride, CV_8UC1,
-                               const_cast<uint8_t*>(view.payload));
-            cv::Mat bgr;
-            cv::cvtColor(gray, bgr, cv::COLOR_GRAY2BGR);
-            return stride == width
-                   ? bgr
-                   : bgr(cv::Rect(0, 0, width, height)).clone();
-        }
+            code = cv::COLOR_GRAY2BGR; break;
         case de::framebus::FRAME_FORMAT_RGBA8888:
-        {
-            if (view.payload_len < static_cast<size_t>(stride) * height)
-            {
-                return cv::Mat();
-            }
-            const cv::Mat rgba(height, stride / 4, CV_8UC4,
-                               const_cast<uint8_t*>(view.payload));
-            cv::Mat bgr;
-            cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
-            return bgr;
-        }
+            type = CV_8UC4; code = cv::COLOR_RGBA2BGR; break;
         default:
             return cv::Mat();
     }
+    needed = static_cast<size_t>(stride) * rows;
+    if (view.payload_len < needed)
+    {
+        return cv::Mat();
+    }
+
+    // 1) copy out of shared memory
+    std::vector<uint8_t> copy(needed);
+    memcpy(copy.data(), view.payload, needed);
+
+    // 2) seqlock check after the copy: changed = torn, drop the frame
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (hdr->seq_end != view.seq || hdr->seq != view.seq)
+    {
+        return cv::Mat();
+    }
+
+    // 3) convert from the private copy
+    cv::Mat bgr;
+    if (type == CV_8UC4)
+    {
+        const cv::Mat rgba(rows, stride / 4, CV_8UC4, copy.data());
+        cv::cvtColor(rgba, bgr, code);
+        // crop each row to width when stride is wider than width
+        const int w4 = stride / 4;
+        if (w4 < width)
+        {
+            return cv::Mat();
+        }
+        return w4 == width ? bgr : bgr(cv::Rect(0, 0, width, height)).clone();
+    }
+
+    const cv::Mat src(rows, stride, CV_8UC1, copy.data());
+    cv::cvtColor(src, bgr, code);
+    return stride == width
+           ? bgr
+           : bgr(cv::Rect(0, 0, width, height)).clone();
 }
 
 #endif // DE_ANDROID
