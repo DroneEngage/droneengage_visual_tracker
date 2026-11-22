@@ -23,6 +23,10 @@
 
 #include <opencv2/core/ocl.hpp>
 
+#ifdef DE_ANDROID
+#include "video.hpp"   // CFrameBusCapture - the Android frame source (AN-0204)
+#endif
+
 #define DEF_TRACK_ORIENTATION_DEG_0 0
 #define DEF_TRACK_ORIENTATION_DEG_90 1
 #define DEF_TRACK_ORIENTATION_DEG_180 2
@@ -136,6 +140,12 @@ protected:
   bool initTargetVirtualVideoDevice(const std::string &output_video_device);
   void destroyVirtualVideoDevice();
   void clearCameraOverlayShape();
+  /**
+   * One fresh BGR frame from the capture source: a V4L2 read on Linux,
+   * the newest frame-bus slot on Android (AN-0204). false = empty read;
+   * the caller counts consecutive failures.
+   */
+  bool readFrame(cv::Mat &frame);
 
 protected:
   /**
@@ -155,6 +165,8 @@ private:
   bool m_is_ai_driven_reinit = false;  // Flag to suppress "tracking off" during AI reinitializations
 
   bool m_islegacy = false;
+  // capture source spec: a /dev/video path on Linux, the frame-bus
+  // producer socket path on Android (AN-0204)
   std::string m_video_path;
   enum ENUM_TRACKER_TYPE m_active_tracker;
   // List of tracker types in OpenCV 3.4.1
@@ -166,7 +178,13 @@ private:
   int m_image_width = 640;
   int m_image_height = 480;
 
+#ifdef DE_ANDROID
+  // AN-0204: the frame bus replaces V4L2 on Android - there is no
+  // videoio in the NDK OpenCV build and no /dev/video nodes to open.
+  CFrameBusCapture m_frame_bus_capture;
+#else
   cv::VideoCapture video_capture;
+#endif
   CCallBack_Tracker *m_callback_tracker;
 
   std::string m_output_video_path;

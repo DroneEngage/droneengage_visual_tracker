@@ -204,3 +204,254 @@ int CVideo::findVideoDeviceIndex(const std::string& targetDeviceName) {
     std::cout << "Device '" << targetDeviceName << "' not found." << std::endl;
     return -1;
 }
+
+
+#ifdef DE_ANDROID
+
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <opencv2/imgproc.hpp>
+
+#include "../de_common/helpers/helpers.hpp"
+
+/**
+ * How long read() waits for a fresh slot before reporting a failure.
+ * The capture loop's MAX_READ_FAILURES counter then trips on a producer
+ * that is dead for ~25 s, while a bus that simply starts after the
+ * module never reaches it.
+ */
+static constexpr uint64_t FRAME_BUS_READ_TIMEOUT_US = 500000;
+
+bool CFrameBusCapture::open (const std::string& socket_path)
+{
+    m_socket_path = socket_path;
+    m_last_seq = 0;
+    m_size_logged = false;
+
+    if (socket_path.empty())
+    {
+        return false;
+    }
+
+    if (!m_client.connect(socket_path))
+    {
+        return false;
+    }
+
+    // The tracker wants the stock camera behaviour; ask on every
+    // (re)connect so a restarted producer gets it too.
+    sendControlLine("profile=default");
+    return true;
+}
+
+void CFrameBusCapture::close ()
+{
+    m_client.close();
+}
+
+bool CFrameBusCapture::isOpen () const
+{
+    return m_client.connected();
+}
+
+bool CFrameBusCapture::sendControlLine (const std::string& line)
+{
+    if (m_socket_path.empty())
+    {
+        return false;
+    }
+
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return false;
+    }
+
+    struct sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    if (m_socket_path.size() >= sizeof(addr.sun_path))
+    {
+        ::close(fd);
+        return false;
+    }
+    std::strncpy(addr.sun_path, m_socket_path.c_str(), sizeof(addr.sun_path) - 1);
+
+    bool ok = false;
+    if (::connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0)
+    {
+        const std::string wire = line + "\n";
+        ok = (::send(fd, wire.c_str(), wire.size(), MSG_NOSIGNAL)
+              == static_cast<ssize_t>(wire.size()));
+    }
+    ::close(fd);
+
+    if (ok)
+    {
+        std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus request sent: " << _INFO_CONSOLE_TEXT
+                  << line << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    else
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus request failed: " << _INFO_CONSOLE_TEXT
+                  << line << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    return ok;
+}
+
+bool CFrameBusCapture::read (cv::Mat& frame)
+{
+    const uint64_t deadline_us = get_time_usec_monotonic() + FRAME_BUS_READ_TIMEOUT_US;
+
+    for (;;)
+    {
+        if (!m_client.connected())
+        {
+            if (!m_client.reconnect())
+            {
+                if (get_time_usec_monotonic() >= deadline_us)
+                {
+                    return false;
+                }
+                wait_time_nsec(0, 100000000);   // 100 ms reconnect backoff
+                continue;
+            }
+            m_last_seq = 0;
+            sendControlLine("profile=default");
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "frame bus connected: " << _INFO_CONSOLE_TEXT
+                      << m_socket_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+
+        de::framebus::FrameView view;
+        if (m_client.latest(view))
+        {
+            if (m_client.producerGone())
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus producer gone - reconnecting"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                m_client.close();
+                continue;
+            }
+
+            if (view.seq != m_last_seq && view.payload_len != 0)
+            {
+                m_last_seq = view.seq;
+                frame = viewToBgr(view);
+                if (frame.empty())
+                {
+                    continue;
+                }
+
+                if (!m_size_logged)
+                {
+                    m_size_logged = true;
+                    if (m_expected_width > 0 && m_expected_height > 0
+                        && (frame.cols != m_expected_width || frame.rows != m_expected_height))
+                    {
+                        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "WARNING:" << _INFO_CONSOLE_TEXT
+                                  << " frame bus delivers " << _ERROR_CONSOLE_TEXT_
+                                  << frame.cols << "x" << frame.rows
+                                  << _INFO_CONSOLE_TEXT << " not the configured "
+                                  << _ERROR_CONSOLE_TEXT_ << m_expected_width << "x" << m_expected_height
+                                  << _INFO_CONSOLE_TEXT << " - check framebus.config.json vs camera.desired_input_width/height"
+                                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    }
+                }
+
+                return true;
+            }
+        }
+        else if (m_client.producerGone())
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus producer gone - reconnecting"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            m_client.close();
+            continue;
+        }
+
+        if (get_time_usec_monotonic() >= deadline_us)
+        {
+            return false;
+        }
+        wait_time_nsec(0, 4000000);   // 4 ms poll slice
+    }
+}
+
+/** Ring-slot payload -> BGR frame for the tracking pipeline. */
+cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
+{
+    if (view.header == nullptr || view.payload == nullptr)
+    {
+        return cv::Mat();
+    }
+
+    const int width  = static_cast<int>(view.header->width);
+    const int height = static_cast<int>(view.header->height);
+    const int stride = static_cast<int>(view.header->stride);
+    if (width <= 0 || height <= 0 || stride < width)
+    {
+        return cv::Mat();
+    }
+
+    switch (view.header->format)
+    {
+        case de::framebus::FRAME_FORMAT_NV21:
+        {
+            // Y plane (stride x height) then interleaved VU (stride x height/2)
+            if (view.payload_len < static_cast<size_t>(stride) * (height + height / 2))
+            {
+                return cv::Mat();
+            }
+            const cv::Mat yuv(height + height / 2, stride, CV_8UC1,
+                              const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_NV21);
+            return stride == width
+                   ? bgr
+                   : bgr(cv::Rect(0, 0, width, height)).clone();
+        }
+        case de::framebus::FRAME_FORMAT_YV12:
+        {
+            if (view.payload_len < static_cast<size_t>(stride) * (height + height / 2))
+            {
+                return cv::Mat();
+            }
+            const cv::Mat yuv(height + height / 2, stride, CV_8UC1,
+                              const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_YV12);
+            return stride == width
+                   ? bgr
+                   : bgr(cv::Rect(0, 0, width, height)).clone();
+        }
+        case de::framebus::FRAME_FORMAT_GRAY8:
+        {
+            if (view.payload_len < static_cast<size_t>(stride) * height)
+            {
+                return cv::Mat();
+            }
+            const cv::Mat gray(height, stride, CV_8UC1,
+                               const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(gray, bgr, cv::COLOR_GRAY2BGR);
+            return stride == width
+                   ? bgr
+                   : bgr(cv::Rect(0, 0, width, height)).clone();
+        }
+        case de::framebus::FRAME_FORMAT_RGBA8888:
+        {
+            if (view.payload_len < static_cast<size_t>(stride) * height)
+            {
+                return cv::Mat();
+            }
+            const cv::Mat rgba(height, stride / 4, CV_8UC4,
+                               const_cast<uint8_t*>(view.payload));
+            cv::Mat bgr;
+            cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
+            return bgr;
+        }
+        default:
+            return cv::Mat();
+    }
+}
+
+#endif // DE_ANDROID

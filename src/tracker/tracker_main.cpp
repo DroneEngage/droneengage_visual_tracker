@@ -255,9 +255,32 @@ bool CTrackerMain::readConfigParameters() {
   m_desired_input_width = 0;
   m_desired_input_height = 0;
 
+#ifdef DE_ANDROID
+  // The frame bus replaces the V4L2 source on Android (AN-0204): the
+  // source is the producer's Unix socket - there are no /dev/video
+  // nodes to resolve and no output device to write to.
+  m_frame_bus_socket = "";
+  if (m_jsonConfig.contains("frame_bus_socket") &&
+      m_jsonConfig["frame_bus_socket"].is_string()) {
+    m_frame_bus_socket = m_jsonConfig["frame_bus_socket"].get<std::string>();
+  }
+  if (m_frame_bus_socket.empty()) {
+    std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+              << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+              << CConfigFile::getInstance().getFileName()
+              << " does not have field " << _ERROR_CONSOLE_TEXT_
+              << "[frame_bus_socket]" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    return false;
+  }
+  // CTracker::init() takes the capture source as one string - the bus
+  // socket on Android; the output device stays empty (no v4l2loopback).
+  m_source_video_device = m_frame_bus_socket;
+#endif
+
   if (m_jsonConfig.contains("camera")) {
     Json_de camera = m_jsonConfig["camera"];
 
+#ifndef DE_ANDROID
     if (camera.contains("source_video_device_name")) {
       const int video_index = CVideo::findVideoDeviceIndex(
           camera["source_video_device_name"].get<std::string>());
@@ -323,6 +346,7 @@ bool CTrackerMain::readConfigParameters() {
                   << std::endl;
       }
     }
+#endif // !DE_ANDROID
 
     // which camera stream this module's overlays belong on (CA-0024);
     // "" keeps the legacy draw-on-all-cameras behaviour
@@ -356,6 +380,7 @@ bool CTrackerMain::readConfigParameters() {
       }
     }
 
+#ifndef DE_ANDROID
     // If desired size not provided, display max available video size
     if (m_desired_input_width == 0 && m_desired_input_height == 0 &&
         !m_source_video_device.empty()) {
@@ -368,6 +393,7 @@ bool CTrackerMain::readConfigParameters() {
                   << std::endl;
       }
     }
+#endif // !DE_ANDROID
   } else {
     std::cout << _ERROR_CONSOLE_BOLD_TEXT_
               << "FATAL ERROR:" << _INFO_CONSOLE_TEXT

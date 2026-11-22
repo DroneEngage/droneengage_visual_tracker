@@ -10,6 +10,7 @@
 #include <thread> // For std::this_thread::sleep_for
 
 #include "../de_common/helpers/colors.hpp"
+#include "../de_common/helpers/helpers.hpp"
 #include "tracker.hpp"
 #include "video.hpp"
 
@@ -32,6 +33,13 @@ bool CTracker::initTargetVirtualVideoDevice(
     const std::string &output_video_device) {
   m_virtual_device_opened = false;
 
+#ifdef DE_ANDROID
+  // AN-0204: no v4l2loopback on the phone - the tracked frame stays
+  // in-process, nothing is written to an output device.
+  (void)output_video_device;
+  m_output_video_active = false;
+  return true;
+#else
   if (output_video_device != std::string("")) {
     m_output_video_path = output_video_device;
     m_output_video_active = true;
@@ -98,6 +106,7 @@ bool CTracker::initTargetVirtualVideoDevice(
 
   m_virtual_device_opened = true;
   return true;
+#endif
 }
 
 void CTracker::createTracker() {
@@ -176,8 +185,32 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
 
   m_video_path = video_path;
 
+#ifdef DE_ANDROID
+  // AN-0204: the frame bus replaces V4L2 - video_path carries the
+  // producer socket. A failed connect is not fatal: the bus comes up
+  // with the unit and ordering is not guaranteed, so read() keeps
+  // retrying like a re-created v4l2loopback device on Linux.
+  m_frame_bus_capture.setExpectedSize(desired_input_width, desired_input_height);
+  std::cout << _INFO_CONSOLE_TEXT << "Connecting to frame bus: " << _LOG_CONSOLE_BOLD_TEXT
+            << video_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+  if (!m_frame_bus_capture.open(video_path))
+  {
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus not reachable yet - capture loop will retry"
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+  }
+
+  // m_image_width/m_image_height seed the normalized-coordinate math
+  // before the first frame arrives; track2RectInternal corrects them
+  // from the real frame then.
+  if (desired_input_width > 0 && desired_input_height > 0) {
+    m_image_width = desired_input_width;
+    m_image_height = desired_input_height;
+  }
+#else
   unsigned int detected_width = 0;
   unsigned int detected_height = 0;
+  (void)detected_width;
+  (void)detected_height;
 
   // Bound each frame read so a stalled producer cannot pin the capture
   // thread past its stop flag. The V4L2 backend opens the device
@@ -235,10 +268,14 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
   // Ensure FOURCC is set (some drivers require set after open and before reads)
   video_capture.set(cv::CAP_PROP_FOURCC,
                     cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+#endif
 
   // --- V4L2 Output Device Initialization ---
+  // (no-op on Android - the phone build has no output device)
   if (!initTargetVirtualVideoDevice(output_video_device)) {
+#ifndef DE_ANDROID
     video_capture.release();
+#endif
     return false;
   }
 
@@ -248,6 +285,16 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
 
   return true;
 }
+bool CTracker::readFrame(cv::Mat &frame) {
+#ifdef DE_ANDROID
+  // AN-0204: the newest frame-bus slot as a BGR frame; false on timeout
+  // - the caller counts consecutive failures like empty V4L2 reads.
+  return m_frame_bus_capture.read(frame);
+#else
+  return video_capture.read(frame) && !frame.empty();
+#endif
+}
+
 void CTracker::destroyVirtualVideoDevice() {
   if (m_buffers) // Only proceed if m_buffers was allocated
   {
@@ -277,9 +324,13 @@ bool CTracker::uninit() {
   stop();
 
   // Release input capture safely
+#ifdef DE_ANDROID
+  m_frame_bus_capture.close();
+#else
   if (video_capture.isOpened()) {
     video_capture.release();
   }
+#endif
 
   // Close and cleanup virtual output device if opened
   if (m_virtual_device_opened || m_video_fd != -1 || m_buffers != nullptr) {
@@ -451,6 +502,7 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   const std::chrono::milliseconds target_frame_time_ms(1000 / m_target_fps);
 
   // --- Initial Setup and Validation ---
+#ifndef DE_ANDROID
   if (!video_capture.isOpened()) {
     std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
               << "FATAL ERROR:" << _INFO_CONSOLE_TEXT
@@ -458,9 +510,12 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
               << m_video_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
     return;
   }
+#endif
+  // On Android the frame-bus client reconnects inside readFrame(), so a
+  // source that is not up yet is handled by the read path (AN-0204).
 
   // Capture the first frame to get dimensions. This only needs to happen once.
-  video_capture >> frame;
+  readFrame(frame);
   if (m_tracking_session != session)
     return;  // superseded while blocked on the first-frame read
   if (frame.empty()) {
@@ -469,6 +524,12 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
               << m_video_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
     return;
   }
+
+  // The real frame size is authoritative: on Android it is only known
+  // once the first bus frame arrives (init() seeded it from the config
+  // desired_input_* values).
+  m_image_width = frame.cols;
+  m_image_height = frame.rows;
 
   const int center_x = frame.cols / 2;
   const int center_y = frame.rows / 2;
@@ -559,20 +620,31 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   while (m_process && m_tracking_session == session) {
     auto start_time = std::chrono::high_resolution_clock::now();
 
-    if (!video_capture.read(frame) || frame.empty()) {
+    if (!readFrame(frame) || frame.empty()) {
       m_consecutive_read_failures++;
-      
+
       if (m_consecutive_read_failures >= MAX_READ_FAILURES) {
         if (m_tracking_session != session)
           break;  // superseded session: exit the thread, not the process
         std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "FATAL:" << _INFO_CONSOLE_TEXT
-                  << " Too many consecutive video read failures (" 
-                  << m_consecutive_read_failures << "). Exiting application."
+                  << " Too many consecutive video read failures ("
+                  << m_consecutive_read_failures << ")."
+#ifdef DE_ANDROID
+                  << " Ending the tracking session."
+#else
+                  << " Exiting application."
+#endif
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
         if (m_callback_tracker)
           m_callback_tracker->onTrackStatusChanged(
               TrackingTarget_STATUS_TRACKING_STOPPED);
+#ifdef DE_ANDROID
+        // AN-0204: a dead producer must not kill the module host
+        // process - the session ends instead of exit()ing.
+        break;
+#else
         exit(EXIT_FAILURE);
+#endif
       }
       
       std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "WARNING:" << _INFO_CONSOLE_TEXT
@@ -585,7 +657,7 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
         m_callback_tracker->onTrackStatusChanged(
             TrackingTarget_STATUS_TRACKING_STOPPED);
 
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      wait_time_nsec(0, 200000000);   // 200 ms failure backoff
 
       continue;
     }
@@ -771,7 +843,7 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
 
     if (elapsed_time < target_frame_time_ms) {
       auto sleep_for = (target_frame_time_ms - elapsed_time);
-      std::this_thread::sleep_for(sleep_for);
+      wait_time_nsec(0, sleep_for.count() * 1000000L);
 #ifdef DDEBUG
       std::cout << "Elapsed: " << elapsed_time.count()
                 << "ms, Sleeping for: " << sleep_for.count() << "ms"

@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 10)
-set(BUGFIX_VERSION 8)
+set(BUGFIX_VERSION 9)
 
 
 # de_common sync check: the vendored submodule must contain the commit
@@ -117,15 +117,34 @@ add_definitions( -D__APP__VERSION__="${__APP__VERSION__}")
 project(DE_TRACKER VERSION "${__APP__VERSION__}")
 
 
+option(DE_ANDROID "Build de_tracker as an Android shared library" OFF)
 
+if(NOT DE_ANDROID)
 SET (CMAKE_C_COMPILER /usr/bin/gcc)
 SET (CMAKE_CXX_COMPILER /usr/bin/g++)
+endif()
 
 #C++ Version
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED True)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(Threads REQUIRED)
+
+# ──────────────────────────────────────────────────────────────
+# Android shared-library build (AN-0204)
+# ──────────────────────────────────────────────────────────────
+# Gradle drives this file through deNative/src/main/cpp/CMakeLists.txt
+# with -DDE_ANDROID=ON -DDE_THIRDPARTY_DIR=<deNative third_party
+# out>/<abi>. The phone build reads frames off the frame bus instead of
+# V4L2; the NDK OpenCV has no videoio so every VideoCapture path is
+# compiled out under DE_ANDROID.
+if(DE_ANDROID)
+    set(DE_THIRDPARTY_DIR "" CACHE PATH "deNative third_party out/<abi> directory")
+    if(NOT DE_THIRDPARTY_DIR)
+        message(FATAL_ERROR "${Red}DE_ANDROID requires -DDE_THIRDPARTY_DIR=<third_party out>/<abi>${ColourReset}")
+    endif()
+    set(OpenCV_DIR ${DE_THIRDPARTY_DIR}/opencv/sdk/native/jni/abi-${ANDROID_ABI})
+endif()
 
 # Find OpenCV package
 find_package(OpenCV 4.5 REQUIRED )
@@ -184,6 +203,28 @@ file(GLOB folder_uavos1 "./src/de_common/de_databus/*.cpp")
 file(GLOB folder_uavos2 "./src/de_common/helpers/*.cpp")
 set(files ${folder_src} ${folder_uavos} ${folder_uavos1} ${folder_uavos2} ${folder_tracker})
 
+set(OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/bin)
+file(MAKE_DIRECTORY ${OUTPUT_DIRECTORY})
+SET(EXECUTABLE_OUTPUT_PATH ${OUTPUT_DIRECTORY})
+
+if(DE_ANDROID)
+# AN-0204: on Android the module is a shared library libde_tracker.so.
+# libde_host dlopen's it inside the :de_tracker process and drives it
+# through de_module_main / de_module_request_stop (src/main.cpp) - the
+# same hosting contract de_comm / de_mavlink / de_perceive / de_precland
+# use.
+add_library(de_tracker SHARED ${files})
+set_target_properties(de_tracker PROPERTIES CXX_VISIBILITY_PRESET hidden)
+target_link_libraries(de_tracker Threads::Threads ${OpenCV_LIBS} log)
+target_compile_definitions(de_tracker PRIVATE DE_ANDROID)
+# pthread_setschedprio needs API 28; minSdk is lower - no-op it the same
+# way de_comm and de_mavlink do.
+target_compile_options(de_tracker PRIVATE "-Dpthread_setschedprio(t,p)=0")
+target_compile_definitions(de_tracker PRIVATE
+    $<$<BOOL:${DDEBUG}>:DDEBUG>
+)
+else()
+
 # Add the executable target and link its libraries
 add_executable(OUTPUT_BINARY ${files})
 target_link_libraries(OUTPUT_BINARY Threads::Threads ${OpenCV_LIBS})
@@ -193,17 +234,13 @@ target_compile_definitions(OUTPUT_BINARY PRIVATE
     $<$<BOOL:${DDEBUG}>:DDEBUG>
 )
 
-set(OUTPUT_DIRECTORY ${PROJECT_SOURCE_DIR}/bin)
-file(MAKE_DIRECTORY ${OUTPUT_DIRECTORY})
-SET(EXECUTABLE_OUTPUT_PATH ${OUTPUT_DIRECTORY})
-
-
 configure_file(de_tracker.config.module.json ${OUTPUT_DIRECTORY}/de_tracker.config.module.json COPYONLY)
 
-set_target_properties( OUTPUT_BINARY 
-                PROPERTIES 
+set_target_properties( OUTPUT_BINARY
+                PROPERTIES
                     OUTPUT_NAME "de_tracker"
                 )
+endif()
 
 # Highlight if DDEBUG or TEST_MODE_NO_HAILO_LINK are enabled
 if (DDEBUG)
