@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 10)
-set(BUGFIX_VERSION 8)
+set(BUGFIX_VERSION 9)
 
 
 # de_common sync check: the vendored submodule must contain the commit
@@ -134,6 +134,8 @@ message(STATUS "${Yellow}OpenCV_INCLUDE_DIRS found: ${Green}${OpenCV_INCLUDE_DIR
 
 # Define an option for user control over DETAILED_DEBUG
 option(DDEBUG "Detailed Debug" OFF) # Default is OFF
+# GL-0223: also build de_tracker_sim, the sim-mode tracker module
+option(DE_SIM_BUILD "Also build de_tracker_sim, the sim-mode tracker" OFF)
 
 
 include_directories( ${OpenCV_INCLUDE_DIRS} )
@@ -178,10 +180,16 @@ add_compile_definitions(
 
 # Gather all source files
 file(GLOB folder_src "./src/*.cpp")
+# main_sim.cpp is the sim-only entry point; the production file list must
+# not see it (its DE_EXPECT_SIM(true) marks the boundary if it is).
+# The glob may store the path in a form list(REMOVE_ITEM) does not match
+# literally, so filter on the file name suffix.
+list(FILTER folder_src EXCLUDE REGEX "main_sim\\.cpp$")
 file(GLOB folder_tracker "./src/tracker/*.cpp")
 file(GLOB folder_uavos "./src/de_common/*.cpp")
 file(GLOB folder_uavos1 "./src/de_common/de_databus/*.cpp")
 file(GLOB folder_uavos2 "./src/de_common/helpers/*.cpp")
+file(GLOB folder_de_sim "./src/de_common/de_sim/*.cpp")
 set(files ${folder_src} ${folder_uavos} ${folder_uavos1} ${folder_uavos2} ${folder_tracker})
 
 # Add the executable target and link its libraries
@@ -204,6 +212,24 @@ set_target_properties( OUTPUT_BINARY
                 PROPERTIES 
                     OUTPUT_NAME "de_tracker"
                 )
+
+# GL-0223: de_tracker_sim is the sim build of the same module — the
+# shared source list plus main_sim.cpp and the de_common sim layer,
+# with DE_SIM_BUILD=1 scoped to this target only.
+if(DE_SIM_BUILD)
+
+add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp")
+
+set_target_properties( OUTPUT_BINARY_SIM
+                PROPERTIES
+                    OUTPUT_NAME "de_tracker_sim"
+                )
+
+target_link_libraries(OUTPUT_BINARY_SIM  Threads::Threads ${OpenCV_LIBS})
+
+target_compile_definitions(OUTPUT_BINARY_SIM PRIVATE DE_SIM_BUILD=1)
+
+endif()
 
 # Highlight if DDEBUG or TEST_MODE_NO_HAILO_LINK are enabled
 if (DDEBUG)
