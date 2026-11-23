@@ -7,6 +7,7 @@
 #include <algorithm>     // For std::remove_if (used for trimming whitespace)
 #include <stdexcept>     // For std::runtime_error
 #include <vector>
+#include <atomic>
  #include <fcntl.h>
  #include <unistd.h>
  #include <sys/ioctl.h>
@@ -204,3 +205,256 @@ int CVideo::findVideoDeviceIndex(const std::string& targetDeviceName) {
     std::cout << "Device '" << targetDeviceName << "' not found." << std::endl;
     return -1;
 }
+
+
+#ifdef DE_ANDROID
+
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <opencv2/imgproc.hpp>
+
+#include "../de_common/helpers/helpers.hpp"
+
+/**
+ * How long read() waits for a fresh slot before reporting a failure.
+ * The capture loop's MAX_READ_FAILURES counter then trips on a producer
+ * that is dead for ~25 s, while a bus that simply starts after the
+ * module never reaches it.
+ */
+static constexpr uint64_t FRAME_BUS_READ_TIMEOUT_US = 500000;
+
+bool CFrameBusCapture::open (const std::string& socket_path)
+{
+    m_socket_path = socket_path;
+    m_last_seq = 0;
+    m_size_logged = false;
+
+    if (socket_path.empty())
+    {
+        return false;
+    }
+
+    if (!m_client.connect(socket_path))
+    {
+        return false;
+    }
+
+    // The tracker wants the stock camera behaviour; ask on every
+    // (re)connect so a restarted producer gets it too.
+    sendControlLine("profile=default");
+    return true;
+}
+
+void CFrameBusCapture::close ()
+{
+    m_client.close();
+}
+
+bool CFrameBusCapture::isOpen () const
+{
+    return m_client.connected();
+}
+
+bool CFrameBusCapture::sendControlLine (const std::string& line)
+{
+    if (m_socket_path.empty())
+    {
+        return false;
+    }
+
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        return false;
+    }
+
+    struct sockaddr_un addr {};
+    addr.sun_family = AF_UNIX;
+    if (m_socket_path.size() >= sizeof(addr.sun_path))
+    {
+        ::close(fd);
+        return false;
+    }
+    std::strncpy(addr.sun_path, m_socket_path.c_str(), sizeof(addr.sun_path) - 1);
+
+    bool ok = false;
+    if (::connect(fd, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0)
+    {
+        const std::string wire = line + "\n";
+        ok = (::send(fd, wire.c_str(), wire.size(), MSG_NOSIGNAL)
+              == static_cast<ssize_t>(wire.size()));
+    }
+    ::close(fd);
+
+    if (ok)
+    {
+        std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus request sent: " << _INFO_CONSOLE_TEXT
+                  << line << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    else
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus request failed: " << _INFO_CONSOLE_TEXT
+                  << line << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+    return ok;
+}
+
+bool CFrameBusCapture::read (cv::Mat& frame)
+{
+    const uint64_t deadline_us = get_time_usec_monotonic() + FRAME_BUS_READ_TIMEOUT_US;
+
+    for (;;)
+    {
+        if (!m_client.connected())
+        {
+            if (!m_client.reconnect())
+            {
+                if (get_time_usec_monotonic() >= deadline_us)
+                {
+                    return false;
+                }
+                wait_time_nsec(0, 100000000);   // 100 ms reconnect backoff
+                continue;
+            }
+            m_last_seq = 0;
+            sendControlLine("profile=default");
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "frame bus connected: " << _INFO_CONSOLE_TEXT
+                      << m_socket_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+
+        de::framebus::FrameView view;
+        if (m_client.latest(view))
+        {
+            if (m_client.producerGone())
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus producer gone - reconnecting"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                m_client.close();
+                continue;
+            }
+
+            if (view.seq != m_last_seq && view.payload_len != 0)
+            {
+                m_last_seq = view.seq;
+                frame = viewToBgr(view);
+                if (frame.empty())
+                {
+                    continue;
+                }
+
+                if (!m_size_logged)
+                {
+                    m_size_logged = true;
+                    if (m_expected_width > 0 && m_expected_height > 0
+                        && (frame.cols != m_expected_width || frame.rows != m_expected_height))
+                    {
+                        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "WARNING:" << _INFO_CONSOLE_TEXT
+                                  << " frame bus delivers " << _ERROR_CONSOLE_TEXT_
+                                  << frame.cols << "x" << frame.rows
+                                  << _INFO_CONSOLE_TEXT << " not the configured "
+                                  << _ERROR_CONSOLE_TEXT_ << m_expected_width << "x" << m_expected_height
+                                  << _INFO_CONSOLE_TEXT << " - check framebus.config.json vs camera.desired_input_width/height"
+                                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    }
+                }
+
+                return true;
+            }
+        }
+        else if (m_client.producerGone())
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus producer gone - reconnecting"
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            m_client.close();
+            continue;
+        }
+
+        if (get_time_usec_monotonic() >= deadline_us)
+        {
+            return false;
+        }
+        wait_time_nsec(0, 4000000);   // 4 ms poll slice
+    }
+}
+
+/**
+ * Ring-slot payload -> BGR frame for the tracking pipeline.
+ * The payload is copied out of shared memory first. The slot seqlock
+ * (seq_end vs seq) is read after the copy. A mismatch means the producer
+ * rewrote the slot during the copy: the frame is dropped (empty Mat).
+ */
+cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
+{
+    if (view.header == nullptr || view.payload == nullptr)
+    {
+        return cv::Mat();
+    }
+
+    // Read the header fields once; the producer may rewrite them.
+    const volatile de::framebus::FrameBusSlotHeader* hdr = view.header;
+    const int      width  = static_cast<int>(hdr->width);
+    const int      height = static_cast<int>(hdr->height);
+    const int      stride = static_cast<int>(hdr->stride);
+    const uint32_t format = hdr->format;
+    if (width <= 0 || height <= 0 || stride < width)
+    {
+        return cv::Mat();
+    }
+
+    size_t needed = 0;
+    int    rows   = height;
+    int    type   = CV_8UC1;
+    int    code   = 0;
+    switch (format)
+    {
+        case de::framebus::FRAME_FORMAT_NV21:
+            rows = height + height / 2; code = cv::COLOR_YUV2BGR_NV21; break;
+        case de::framebus::FRAME_FORMAT_YV12:
+            rows = height + height / 2; code = cv::COLOR_YUV2BGR_YV12; break;
+        case de::framebus::FRAME_FORMAT_GRAY8:
+            code = cv::COLOR_GRAY2BGR; break;
+        case de::framebus::FRAME_FORMAT_RGBA8888:
+            type = CV_8UC4; code = cv::COLOR_RGBA2BGR; break;
+        default:
+            return cv::Mat();
+    }
+    needed = static_cast<size_t>(stride) * rows;
+    if (view.payload_len < needed)
+    {
+        return cv::Mat();
+    }
+
+    // 1) copy out of shared memory
+    std::vector<uint8_t> copy(needed);
+    memcpy(copy.data(), view.payload, needed);
+
+    // 2) seqlock check after the copy: changed = torn, drop the frame
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (hdr->seq_end != view.seq || hdr->seq != view.seq)
+    {
+        return cv::Mat();
+    }
+
+    // 3) convert from the private copy
+    cv::Mat bgr;
+    if (type == CV_8UC4)
+    {
+        const cv::Mat rgba(rows, stride / 4, CV_8UC4, copy.data());
+        cv::cvtColor(rgba, bgr, code);
+        // crop each row to width when stride is wider than width
+        const int w4 = stride / 4;
+        if (w4 < width)
+        {
+            return cv::Mat();
+        }
+        return w4 == width ? bgr : bgr(cv::Rect(0, 0, width, height)).clone();
+    }
+
+    const cv::Mat src(rows, stride, CV_8UC1, copy.data());
+    cv::cvtColor(src, bgr, code);
+    return stride == width
+           ? bgr
+           : bgr(cv::Rect(0, 0, width, height)).clone();
+}
+
+#endif // DE_ANDROID

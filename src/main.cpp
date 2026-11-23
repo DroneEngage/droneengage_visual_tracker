@@ -166,7 +166,7 @@ void initArguments (int argc, char *argv[])
         {0, false, 0, 0}
     };
     // adding ':' means there is extra parameter needed
-    GetOptLong gopt(argc, argv, "c:vh",
+    GetOptLong gopt(argc, argv, "c:b:vh",
                     options);
 
     /*
@@ -292,11 +292,13 @@ void init (int argc, char *argv[])
 void uninit ()
 {
     cTrackerMain.uninit();
+    // Stop the DE transport BEFORE the process exit path. Process exit
+    // destroys the static cModule singleton; joinable transport threads
+    // left running would std::terminate on their std::thread destructor.
 	cModule.uninit();
 	m_exit = true;
-
-    // end program here
-	exit(0);
+    // no exit() here: moduleMain returns to libde_host on Android; on
+    // Linux the return from main ends the process the same way
 }
 
 
@@ -305,7 +307,7 @@ int moduleMain (int argc, char *argv[])
 	#ifdef DDEBUG
         std::cout << _INFO_CONSOLE_BOLD_TEXT << " ========================== DDEBUG ENABLED =========================="   << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
-	
+
     // Disable synchronization between C and C++ standard streams
     std::ios_base::sync_with_stdio(false);
 
@@ -317,6 +319,7 @@ int moduleMain (int argc, char *argv[])
     de::shutdown::waitForRequest();
 
     uninit();
+    return 0;
 }
 
 
@@ -325,10 +328,30 @@ int moduleMain (int argc, char *argv[])
 // builds share moduleMain().
 #if !DE_SIM_BUILD
 DE_EXPECT_SIM(false);
+#ifdef DE_ANDROID
+// Android module host (megaplan N2, AN-0204): libde_host dlopen's this
+// library inside the dedicated :de_tracker process and drives it through
+// these two exports - the same hosting contract de_comm / de_mavlink /
+// de_perceive / de_precland use.
+extern "C" __attribute__((visibility("default"))) void de_module_request_stop(void)
+{
+    de::shutdown::request();
+}
+
+extern "C" __attribute__((visibility("default"))) int de_module_main(int argc, char *argv[])
+{
+    // A repeated START reuses the loaded library (no dlclose in
+    // libde_host), so clear a request left over from the previous run or
+    // this invocation would exit immediately.
+    de::shutdown::g_requested = 0;
+    return moduleMain(argc, argv);
+}
+#else
 int main (int argc, char *argv[])
 {
     return moduleMain(argc, argv);
 }
+#endif
 #endif
 
 

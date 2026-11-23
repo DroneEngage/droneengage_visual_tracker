@@ -5,6 +5,12 @@
     "s2s_udp_listening_ip": "127.0.0.1",
     "s2s_udp_listening_port": "60053",
     "s2s_udp_packet_size": "8192",
+    // Frame-bus producer socket (AN-0204, Android only): the Android
+    // v4l2loopback replacement. The app regenerates this file with the
+    // real path before the module starts (DeConfigGenerator); an empty
+    // value means the service was started without the generated config.
+    // Ignored on Linux.
+    "frame_bus_socket": "",
     // tracker_algorithm_index:
     //   -1 = AUTO: CSRT when total RAM >= tracker_auto_csrt_min_mem_mb
     //        (default 3072 MB), KCF on low-memory boards or when RAM

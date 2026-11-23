@@ -220,6 +220,9 @@ namespace tracker
             std::string m_source_video_device;
             std::string m_output_video_device;
             std::string m_overlay_target;
+            // top-level frame_bus_socket key (AN-0204, Android only):
+            // the producer's Unix socket - replaces source_video_device
+            std::string m_frame_bus_socket;
             // camera.cam_id (MP-0217): scopes the visual_tracker capability
             // namespace to visual_tracker_<cam_id>
             std::string m_cam_id;
