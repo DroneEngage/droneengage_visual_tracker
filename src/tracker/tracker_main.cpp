@@ -7,6 +7,7 @@
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
 #include "../de_common/helpers/colors.hpp"
+#include "../de_common/helpers/de_sim_gate.hpp"
 #include "../de_common/helpers/helpers.hpp"
 #include "../de_common/de_libs/overlay_target.hpp"
 #include "tracker.hpp"
@@ -14,6 +15,10 @@
 #include "tracker_capabilities.hpp"
 #include "video.hpp"
 #include "../version.hpp"
+
+#if DE_SIM_BUILD
+#include "tracker_sim.hpp" // CTrackerSim - the sim feed wiring (GL-0224)
+#endif
 
 using namespace de::tracker;
 
@@ -66,6 +71,15 @@ void CTrackerMain::loopScheduler() {
 
 bool CTrackerMain::init() {
   m_exit_thread = false;
+
+#if DE_SIM_BUILD
+  // GL-0224: the one place that loads the "sim" block - every other
+  // component asks de::sim::context() for seed/unit/feed/truth_path.
+  // Bind the feed before the tracker opens its source so no
+  // track_targets message is missed between the two.
+  de::sim::context().load(de::CConfigFile::getInstance().GetConfigJSON());
+  CTrackerSim::getInstance().init();
+#endif
 
   bool res = readConfigParameters();
   if (res == false) {
@@ -280,7 +294,7 @@ bool CTrackerMain::readConfigParameters() {
   if (m_jsonConfig.contains("camera")) {
     Json_de camera = m_jsonConfig["camera"];
 
-#ifndef DE_ANDROID
+#if !defined(DE_ANDROID) && !DE_SIM_BUILD
     if (camera.contains("source_video_device_name")) {
       const int video_index = CVideo::findVideoDeviceIndex(
           camera["source_video_device_name"].get<std::string>());
@@ -346,7 +360,12 @@ bool CTrackerMain::readConfigParameters() {
                   << std::endl;
       }
     }
-#endif // !DE_ANDROID
+#elif DE_SIM_BUILD
+    // GL-0224: no device lookup and no output device in a sim run - the
+    // "track_targets" feed supplies the frames. The marker keeps the
+    // "video path is empty" guards in track()/trackRect() happy.
+    m_source_video_device = "sim";
+#endif // !DE_ANDROID && !DE_SIM_BUILD
 
     // which camera stream this module's overlays belong on (CA-0024);
     // "" keeps the legacy draw-on-all-cameras behaviour
@@ -380,7 +399,7 @@ bool CTrackerMain::readConfigParameters() {
       }
     }
 
-#ifndef DE_ANDROID
+#if !defined(DE_ANDROID) && !DE_SIM_BUILD
     // If desired size not provided, display max available video size
     if (m_desired_input_width == 0 && m_desired_input_height == 0 &&
         !m_source_video_device.empty()) {
@@ -505,6 +524,12 @@ bool CTrackerMain::uninit() {
   if (m_scheduler_thread.joinable()) {
     m_scheduler_thread.join();
   }
+
+#if DE_SIM_BUILD
+  // GL-0224: stop the feed receive thread before the frame source
+  // closes, so no pushTargets can race its teardown.
+  CTrackerSim::getInstance().uninit();
+#endif
 
   if (m_tracker) {
     m_tracker.get()->uninit();

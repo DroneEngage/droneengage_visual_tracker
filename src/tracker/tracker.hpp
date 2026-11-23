@@ -15,13 +15,17 @@
 #include <opencv2/opencv.hpp>
 #include <opencv2/tracking.hpp>
 #include <opencv2/tracking/tracking_legacy.hpp>
+#include <chrono>
 #include <thread>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <cstdint>
 #include <cstdlib>
 
 #include <opencv2/core/ocl.hpp>
+
+#include "frame_source.hpp" // CFrameSource - the capture seam (GL-0224)
 
 #ifdef DE_ANDROID
 #include "video.hpp"   // CFrameBusCapture - the Android frame source (AN-0204)
@@ -39,6 +43,19 @@
 constexpr uint16_t FRAMES_TO_SKIP_BETWEEN_MESSAGES = 15;
 constexpr uint16_t FRAMES_TO_SKIP_BETWEEN_TRACK_PROCESS = 5;
 constexpr int MAX_READ_FAILURES = 50; // ~10 seconds at 200ms sleep
+// DE-0279: a feed gap inside this window holds the lock - the phone's
+// camera split/merge on an FPV open/close starves the frame bus for
+// ~1 s, which is a transition, not a dead camera. Past the window the
+// camera counts as gone and the old per-failure STOPPED path applies.
+constexpr int64_t FEED_GAP_HOLD_MS = 4000;
+// Post-gap re-acquire window: a failed tracker update on the first
+// frames after the feed returned holds the last box and reports nothing
+// instead of flapping to LOST - the split/merge can shift the exposure
+// and scale enough to throw the template off for a few frames.
+constexpr int64_t REACQUIRE_HOLD_MS = 1500;
+// The pre-seed first-frame read waits this long too, so a rect dragged
+// during a split/merge does not die on the same gap.
+constexpr int64_t FIRST_FRAME_WAIT_MS = FEED_GAP_HOLD_MS;
 
 typedef struct buffer {
   void *start;
@@ -183,7 +200,8 @@ private:
   // videoio in the NDK OpenCV build and no /dev/video nodes to open.
   CFrameBusCapture m_frame_bus_capture;
 #else
-  cv::VideoCapture video_capture;
+  // GL-0224: V4L2 in production, drawn feed frames in the sim build.
+  std::unique_ptr<CFrameSource> m_frame_source;
 #endif
   CCallBack_Tracker *m_callback_tracker;
 
@@ -225,6 +243,15 @@ private:
       FRAMES_TO_SKIP_BETWEEN_TRACK_PROCESS;
   
   int m_consecutive_read_failures = 0;
+  // DE-0279 feed-gap hold: when the current gap started (the hold window
+  // is measured from it), until when a failed update still counts as a
+  // transition artefact instead of a lost track, and the last tracked
+  // box in normalized coords (the reseed source when the feed returns
+  // at a new frame size).
+  std::chrono::steady_clock::time_point m_feed_gap_since;
+  std::chrono::steady_clock::time_point m_reacquire_deadline;
+  cv::Rect2d m_last_bbox_norm;
+  bool m_have_last_bbox = false;
 };
 
 } // namespace tracker

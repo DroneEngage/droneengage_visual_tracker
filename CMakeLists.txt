@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 10)
-set(BUGFIX_VERSION 11)
+set(BUGFIX_VERSION 13)
 
 
 # de_common sync check: the vendored submodule must contain the commit
@@ -205,6 +205,9 @@ file(GLOB folder_src "./src/*.cpp")
 # literally, so filter on the file name suffix.
 list(FILTER folder_src EXCLUDE REGEX "main_sim\\.cpp$")
 file(GLOB folder_tracker "./src/tracker/*.cpp")
+# tracker_sim.cpp is sim-only (GL-0224): the production binary must
+# carry no CTrackerSim symbol. Same glob-form caveat as main_sim.cpp.
+list(FILTER folder_tracker EXCLUDE REGEX "tracker_sim\\.cpp$")
 file(GLOB folder_uavos "./src/de_common/*.cpp")
 file(GLOB folder_uavos1 "./src/de_common/de_databus/*.cpp")
 file(GLOB folder_uavos2 "./src/de_common/helpers/*.cpp")
@@ -255,7 +258,7 @@ endif()
 # with DE_SIM_BUILD=1 scoped to this target only.
 if(DE_SIM_BUILD)
 
-add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp")
+add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/tracker/tracker_sim.cpp")
 
 set_target_properties( OUTPUT_BINARY_SIM
                 PROPERTIES

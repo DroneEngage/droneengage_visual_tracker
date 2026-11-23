@@ -11,3 +11,5 @@ local/
 .cache/
 test/test_lock_on
 test/test_capabilities
+test/test_tracker_sim
+test/test_tracker_hold

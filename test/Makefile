@@ -1,6 +1,8 @@
 CXX = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -g
-TARGETS = test_lock_on test_capabilities
+OPENCV_CFLAGS := $(shell pkg-config --cflags opencv4 2>/dev/null || echo -I/usr/include/opencv4)
+OPENCV_LIBS := $(shell pkg-config --libs opencv4 2>/dev/null || echo -lopencv_tracking -lopencv_video -lopencv_imgproc -lopencv_core)
+TARGETS = test_lock_on test_capabilities test_tracker_sim test_tracker_hold
 
 .PHONY: all clean test
 
@@ -12,9 +14,34 @@ test_lock_on: test_lock_on.cpp ../src/tracker/lock_on.hpp
 test_capabilities: test_capabilities.cpp ../src/tracker/tracker_capabilities.hpp ../src/de_common/de_databus/cap_schema.cpp
 	$(CXX) $(CXXFLAGS) -I../src -o $@ test_capabilities.cpp ../src/de_common/de_databus/cap_schema.cpp
 
+test_tracker_sim: test_tracker_sim.cpp ../src/tracker/tracker_sim.cpp ../src/tracker/tracker_sim.hpp ../src/tracker/frame_source.hpp
+	$(CXX) $(CXXFLAGS) -I../src $(OPENCV_CFLAGS) -o $@ test_tracker_sim.cpp \
+		../src/tracker/tracker_sim.cpp \
+		../src/de_common/de_sim/de_sim_context.cpp \
+		../src/de_common/de_sim/de_sensor_driver_base.cpp \
+		../src/de_common/de_sim/de_sim_feed.cpp \
+		../src/de_common/de_sim/de_truth_writer.cpp \
+		../src/de_common/helpers/helpers.cpp \
+		-lpthread $(OPENCV_LIBS)
+
+# DE-0279: the real CTracker over the sim frame source - feed-gap hold,
+# dead-camera stop and the first-frame retry. Built with DE_SIM_BUILD=1.
+test_tracker_hold: test_tracker_hold.cpp ../src/tracker/tracker.cpp ../src/tracker/tracker_sim.cpp ../src/tracker/tracker_sim.hpp ../src/tracker/frame_source.hpp ../src/tracker/tracker.hpp
+	$(CXX) $(CXXFLAGS) -DDE_SIM_BUILD=1 -I../src $(OPENCV_CFLAGS) -o $@ test_tracker_hold.cpp \
+		../src/tracker/tracker.cpp \
+		../src/tracker/tracker_sim.cpp \
+		../src/de_common/de_sim/de_sim_context.cpp \
+		../src/de_common/de_sim/de_sensor_driver_base.cpp \
+		../src/de_common/de_sim/de_sim_feed.cpp \
+		../src/de_common/de_sim/de_truth_writer.cpp \
+		../src/de_common/helpers/helpers.cpp \
+		-lpthread $(OPENCV_LIBS)
+
 test: $(TARGETS)
 	./test_lock_on
 	./test_capabilities
+	./test_tracker_sim
+	./test_tracker_hold
 
 clean:
 	rm -f $(TARGETS)

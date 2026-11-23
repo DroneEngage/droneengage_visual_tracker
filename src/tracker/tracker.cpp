@@ -10,9 +10,14 @@
 #include <thread> // For std::this_thread::sleep_for
 
 #include "../de_common/helpers/colors.hpp"
+#include "../de_common/helpers/de_sim_gate.hpp"
 #include "../de_common/helpers/helpers.hpp"
 #include "tracker.hpp"
 #include "video.hpp"
+
+#if DE_SIM_BUILD
+#include "tracker_sim.hpp" // CSimFrameSource - the sim frame source (GL-0224)
+#endif
 
 // Headers for V4L2
 #include "../de_common/de_databus/messages.hpp"
@@ -33,9 +38,10 @@ bool CTracker::initTargetVirtualVideoDevice(
     const std::string &output_video_device) {
   m_virtual_device_opened = false;
 
-#ifdef DE_ANDROID
-  // AN-0204: no v4l2loopback on the phone - the tracked frame stays
-  // in-process, nothing is written to an output device.
+#if defined(DE_ANDROID) || DE_SIM_BUILD
+  // AN-0204/GL-0224: no v4l2loopback on the phone and none in a sim run
+  // either - the tracked frame stays in-process, nothing is written to
+  // an output device.
   (void)output_video_device;
   m_output_video_active = false;
   return true;
@@ -50,7 +56,7 @@ bool CTracker::initTargetVirtualVideoDevice(
   }
 
   cv::Mat frame;
-  video_capture >> frame;
+  m_frame_source->read(frame);
   cv::Mat yuv_frame;
   if (!frame.empty()) {
     cv::cvtColor(frame, yuv_frame, cv::COLOR_BGR2YUV_I420);
@@ -207,74 +213,28 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
     m_image_height = desired_input_height;
   }
 #else
-  unsigned int detected_width = 0;
-  unsigned int detected_height = 0;
-  (void)detected_width;
-  (void)detected_height;
-
-  // Bound each frame read so a stalled producer cannot pin the capture
-  // thread past its stop flag. The V4L2 backend opens the device
-  // O_NONBLOCK and waits in select() for up to
-  // OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT seconds (default 10) per read. With
-  // a 1 s bound a stalled read() returns an empty frame and the loop
-  // re-checks m_process/m_tracking_session. The variable is read once by
-  // OpenCV on the first frame ioctl, so it must be set before open();
-  // overwrite=0 keeps an operator-set value.
-  setenv("OPENCV_VIDEOIO_V4L_SELECT_TIMEOUT", "1", 0);
-
-  video_capture.open(video_path.c_str(), cv::CAP_V4L2);
-  if (!video_capture.isOpened()) {
-    // TODO: send error message to WebClient please.
-
-    std::cout << _ERROR_CONSOLE_BOLD_TEXT_
-              << "FATAL ERROR:" << _BK_RED_WHITE_TEXT_
-              << " could not open camera at " << _ERROR_CONSOLE_TEXT_
-              << video_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
-
+  // GL-0224: the capture source lives behind CFrameSource - V4L2 in
+  // production, drawn feed frames in the sim build. The V4L2 open and
+  // property code moved into frame_source_v4l2.cpp unchanged.
+#if DE_SIM_BUILD
+  m_frame_source = std::make_unique<CSimFrameSource>();
+#else
+  m_frame_source = std::make_unique<CFrameSourceV4L2>();
+#endif
+  if (!m_frame_source->open(video_path, desired_input_width,
+                            desired_input_height)) {
     return false;
   }
 
-  // Set camera properties once after opening.
-  // Apply desired resolution if provided (>0), then FPS and FOURCC.
-  if (desired_input_width > 0 && desired_input_height > 0) {
-    video_capture.set(cv::CAP_PROP_FRAME_WIDTH, desired_input_width);
-    video_capture.set(cv::CAP_PROP_FRAME_HEIGHT, desired_input_height);
-  }
-  video_capture.set(cv::CAP_PROP_FPS, 30);
-  video_capture.set(cv::CAP_PROP_FOURCC,
-                    cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
-
-  m_image_width = static_cast<int>(video_capture.get(cv::CAP_PROP_FRAME_WIDTH));
-  m_image_height =
-      static_cast<int>(video_capture.get(cv::CAP_PROP_FRAME_HEIGHT));
-  double actual_fps = video_capture.get(cv::CAP_PROP_FPS);
-
-  if (m_image_width == 0 || m_image_height == 0) {
-    std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
-              << "Error: Failed to get camera resolution from " << video_path
-              << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    video_capture.release();
-    return false;
-  }
-
-  std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_
-            << "-------------------------------------------"
-            << _NORMAL_CONSOLE_TEXT_ << std::endl;
-
-  std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_
-            << "Video Capture:" << _LOG_CONSOLE_BOLD_TEXT << video_path
-            << _NORMAL_CONSOLE_TEXT_ << std::endl;
-
-  // Ensure FOURCC is set (some drivers require set after open and before reads)
-  video_capture.set(cv::CAP_PROP_FOURCC,
-                    cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
+  m_image_width = m_frame_source->frameWidth();
+  m_image_height = m_frame_source->frameHeight();
 #endif
 
   // --- V4L2 Output Device Initialization ---
-  // (no-op on Android - the phone build has no output device)
+  // (no-op on Android and in sim builds - neither has an output device)
   if (!initTargetVirtualVideoDevice(output_video_device)) {
 #ifndef DE_ANDROID
-    video_capture.release();
+    m_frame_source->close();
 #endif
     return false;
   }
@@ -291,7 +251,7 @@ bool CTracker::readFrame(cv::Mat &frame) {
   // - the caller counts consecutive failures like empty V4L2 reads.
   return m_frame_bus_capture.read(frame);
 #else
-  return video_capture.read(frame) && !frame.empty();
+  return m_frame_source->read(frame);
 #endif
 }
 
@@ -327,8 +287,8 @@ bool CTracker::uninit() {
 #ifdef DE_ANDROID
   m_frame_bus_capture.close();
 #else
-  if (video_capture.isOpened()) {
-    video_capture.release();
+  if (m_frame_source) {
+    m_frame_source->close();
   }
 #endif
 
@@ -503,7 +463,7 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
 
   // --- Initial Setup and Validation ---
 #ifndef DE_ANDROID
-  if (!video_capture.isOpened()) {
+  if (!m_frame_source->isOpen()) {
     std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
               << "FATAL ERROR:" << _INFO_CONSOLE_TEXT
               << " could not open camera at " << _ERROR_CONSOLE_TEXT_
@@ -515,7 +475,18 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   // source that is not up yet is handled by the read path (AN-0204).
 
   // Capture the first frame to get dimensions. This only needs to happen once.
+  // DE-0279: a rect dragged while the feed is mid split/merge waits out
+  // the same hold window before giving up - the gap is a transition,
+  // not a dead camera.
+  const std::chrono::steady_clock::time_point first_frame_deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::milliseconds(FIRST_FRAME_WAIT_MS);
   readFrame(frame);
+  while (frame.empty() && m_tracking_session == session &&
+         std::chrono::steady_clock::now() < first_frame_deadline) {
+    wait_time_nsec(0, 200000000);
+    readFrame(frame);
+  }
   if (m_tracking_session != session)
     return;  // superseded while blocked on the first-frame read
   if (frame.empty()) {
@@ -531,10 +502,11 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   m_image_width = frame.cols;
   m_image_height = frame.rows;
 
-  const int center_x = frame.cols / 2;
-  const int center_y = frame.rows / 2;
+  // Not const: a feed that resumes at a new frame size updates them.
+  int center_x = frame.cols / 2;
+  int center_y = frame.rows / 2;
   // Define the length of the cross arms (you can adjust this)
-  const int cross_arm_length = 30; // pixels
+  int cross_arm_length = 30; // pixels
 
   float scaled_width = w * m_image_width;
   float scaled_height = h * m_image_height;
@@ -598,6 +570,13 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
     else
       m_tracker->init(seed_frame, bbox);
 
+    // DE-0279: the held box in normalized coords - the reseed source
+    // when the feed returns at a new frame size.
+    m_last_bbox_norm =
+        cv::Rect2d(scaled_x / m_image_width, scaled_y / m_image_height,
+                   scaled_width / m_image_width, scaled_height / m_image_height);
+    m_have_last_bbox = true;
+
     if (m_callback_tracker)
       m_callback_tracker->onTrackStatusChanged(
           TrackingTarget_STATUS_TRACKING_DETECTED);
@@ -610,6 +589,7 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   if (m_tracking_session != session)
     return;  // superseded during seeding
   m_process = true;
+  m_reacquire_deadline = std::chrono::steady_clock::time_point();
   bool track_success = m_is_tracking_active_initial;
   uint64_t frame_counter = 0;
 
@@ -621,6 +601,9 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
     auto start_time = std::chrono::high_resolution_clock::now();
 
     if (!readFrame(frame) || frame.empty()) {
+      if (m_consecutive_read_failures == 0) {
+        m_feed_gap_since = std::chrono::steady_clock::now();
+      }
       m_consecutive_read_failures++;
 
       if (m_consecutive_read_failures >= MAX_READ_FAILURES) {
@@ -647,6 +630,28 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
 #endif
       }
       
+      // DE-0279: while a track is held, a feed gap inside FEED_GAP_HOLD_MS
+      // is a transition, not a dead camera - the phone's camera split/merge
+      // on an FPV open/close starves the frame bus for ~1 s. No STOPPED
+      // lands here; the lock resumes when the first good frame arrives.
+      // Past the window the camera counts as gone and the old per-failure
+      // STOPPED path applies, so a real empty sequence still stops.
+      const int64_t feed_gap_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(
+              std::chrono::steady_clock::now() - m_feed_gap_since)
+              .count();
+      if (m_is_tracking_active_initial && feed_gap_ms < FEED_GAP_HOLD_MS) {
+        if (m_consecutive_read_failures == 1) {
+          std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
+                    << "WARNING:" << _INFO_CONSOLE_TEXT
+                    << " Video feed gap - holding the lock for up to "
+                    << FEED_GAP_HOLD_MS << " ms." << _NORMAL_CONSOLE_TEXT_
+                    << std::endl;
+        }
+        wait_time_nsec(0, 200000000);   // 200 ms failure backoff
+        continue;
+      }
+
       std::cerr << _ERROR_CONSOLE_BOLD_TEXT_ << "WARNING:" << _INFO_CONSOLE_TEXT
                 << " Captured an empty frame. Stopping tracking. (Failure "
                 << m_consecutive_read_failures << "/" << MAX_READ_FAILURES << ")"
@@ -662,8 +667,55 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
       continue;
     }
 
-    // Reset failure counter on successful read
-    m_consecutive_read_failures = 0;
+    // Feed gap ended: the lock held through it. Arm the re-acquire window
+    // and, when the capture chain came back at a new frame size (a
+    // different producer now feeds the bus), reseed the tracker on this
+    // frame at the held box mapped into the new pixels (DE-0279).
+    if (m_consecutive_read_failures > 0) {
+      m_consecutive_read_failures = 0;
+      if (m_is_tracking_active_initial && track_success) {
+        m_reacquire_deadline =
+            std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(REACQUIRE_HOLD_MS);
+        if ((frame.cols != m_image_width || frame.rows != m_image_height) &&
+            m_have_last_bbox) {
+          std::cout << _INFO_CONSOLE_BOLD_TEXT
+                    << "feed resumed at a new frame size: " << _LOG_CONSOLE_TEXT
+                    << m_image_width << "x" << m_image_height << " -> "
+                    << frame.cols << "x" << frame.rows
+                    << _INFO_CONSOLE_BOLD_TEXT << " - reseeding the held lock"
+                    << _NORMAL_CONSOLE_TEXT_ << std::endl;
+          m_image_width = frame.cols;
+          m_image_height = frame.rows;
+          center_x = frame.cols / 2;
+          center_y = frame.rows / 2;
+          const float re_w =
+              static_cast<float>(m_last_bbox_norm.width * frame.cols);
+          const float re_h =
+              static_cast<float>(m_last_bbox_norm.height * frame.rows);
+          const float re_x = std::clamp<float>(
+              static_cast<float>(m_last_bbox_norm.x * frame.cols), 0.0f,
+              frame.cols - re_w);
+          const float re_y = std::clamp<float>(
+              static_cast<float>(m_last_bbox_norm.y * frame.rows), 0.0f,
+              frame.rows - re_h);
+          bbox_2d = cv::Rect2d(re_x * template_scale, re_y * template_scale,
+                               re_w * template_scale, re_h * template_scale);
+          bbox = cv::Rect(bbox_2d);
+          if (template_scale < 1.0f) {
+            cv::resize(frame, track_frame, cv::Size(), template_scale,
+                       template_scale, cv::INTER_AREA);
+          }
+          const cv::Mat &reseed_frame =
+              (template_scale < 1.0f) ? track_frame : frame;
+          createTracker();
+          if (m_islegacy)
+            m_legacy_tracker->init(reseed_frame, bbox_2d);
+          else
+            m_tracker->init(reseed_frame, bbox);
+        }
+      }
+    }
 
     // --- Tracking Logic ---
     if (m_is_tracking_active_initial) // Use the initial tracking state
@@ -680,8 +732,35 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
         }
         const cv::Mat &update_frame =
             (template_scale < 1.0f) ? track_frame : frame;
-        track_success = m_islegacy ? m_legacy_tracker->update(update_frame, bbox_2d)
-                                   : m_tracker->update(update_frame, bbox);
+        bool update_ok = m_islegacy
+            ? m_legacy_tracker->update(update_frame, bbox_2d)
+            : m_tracker->update(update_frame, bbox);
+        if (update_ok) {
+          // Real success: disarm the post-gap window and remember the box
+          // (normalized - a resumed feed may return at a new frame size).
+          m_reacquire_deadline = std::chrono::steady_clock::time_point();
+          const cv::Rect2d tracked_box =
+              m_islegacy ? bbox_2d : cv::Rect2d(bbox);
+          m_last_bbox_norm = cv::Rect2d(
+              revScaleX(tracked_box.x * restore_scale),
+              revScaleY(tracked_box.y * restore_scale),
+              revScaleX(tracked_box.width * restore_scale),
+              revScaleY(tracked_box.height * restore_scale));
+          m_have_last_bbox = true;
+        } else if (m_have_last_bbox &&
+                   std::chrono::steady_clock::now() < m_reacquire_deadline) {
+          // DE-0279: inside the post-gap re-acquire window a failed update
+          // holds the last box and reports nothing - the split/merge
+          // transition can throw the template off for a few frames.
+          bbox_2d = cv::Rect2d(
+              m_last_bbox_norm.x * m_image_width * template_scale,
+              m_last_bbox_norm.y * m_image_height * template_scale,
+              m_last_bbox_norm.width * m_image_width * template_scale,
+              m_last_bbox_norm.height * m_image_height * template_scale);
+          bbox = cv::Rect(bbox_2d);
+          update_ok = true;
+        }
+        track_success = update_ok;
         m_valid_track = track_success;
 
         // Report status change immediately after an update attempt
