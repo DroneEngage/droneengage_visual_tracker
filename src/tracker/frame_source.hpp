@@ -62,6 +62,7 @@ public:
  *        used to live inline in CTracker::init - same open sequence,
  *        same property sets, same console output.
  */
+#ifndef DE_ANDROID
 class CFrameSourceV4L2 : public CFrameSource
 {
 public:
@@ -78,6 +79,7 @@ private:
     int m_width = 0;
     int m_height = 0;
 };
+#endif
 
 } // namespace tracker
 } // namespace de
