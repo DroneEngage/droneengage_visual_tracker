@@ -11,7 +11,7 @@
 
 #ifdef DE_ANDROID
 #include <opencv2/core.hpp>
-#include "../de_common/helpers/frame_bus_client.hpp"
+#include "../de_common/de_framebus/frame_bus_client.hpp"
 #endif
 
 namespace de
