@@ -56,7 +56,7 @@ bool CTracker::initTargetVirtualVideoDevice(
   }
 
   cv::Mat frame;
-  m_frame_source->read(frame);
+  readFrame(frame);
   cv::Mat yuv_frame;
   if (!frame.empty()) {
     cv::cvtColor(frame, yuv_frame, cv::COLOR_BGR2YUV_I420);
@@ -165,7 +165,8 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
                     uint16_t frame_to_skip_between_track_process,
                     int desired_input_width, int desired_input_height,
                     bool crosshair, bool de_camera_draw,
-                    double max_template_fraction) {
+                    double max_template_fraction,
+                    bool source_is_frame_bus) {
 
   // Enable OpenCV OpenCL acceleration if available for operations like cvtColor
   cv::ocl::setUseOpenCL(true);
@@ -192,6 +193,7 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
   m_video_path = video_path;
 
 #ifdef DE_ANDROID
+  m_source_is_frame_bus = true;
   // AN-0204: the frame bus replaces V4L2 - video_path carries the
   // producer socket. A failed connect is not fatal: the bus comes up
   // with the unit and ordering is not guaranteed, so read() keeps
@@ -213,13 +215,19 @@ bool CTracker::init(const enum ENUM_TRACKER_TYPE tracker_type,
     m_image_height = desired_input_height;
   }
 #else
+  m_source_is_frame_bus = source_is_frame_bus;
   // GL-0224: the capture source lives behind CFrameSource - V4L2 in
-  // production, drawn feed frames in the sim build. The V4L2 open and
-  // property code moved into frame_source_v4l2.cpp unchanged.
+  // production, drawn feed frames in the sim build, the frame bus when
+  // camera.source=framebus (CA-0055). The V4L2 open and property code
+  // moved into frame_source_v4l2.cpp unchanged.
 #if DE_SIM_BUILD
   m_frame_source = std::make_unique<CSimFrameSource>();
 #else
-  m_frame_source = std::make_unique<CFrameSourceV4L2>();
+  if (m_source_is_frame_bus) {
+    m_frame_source = std::make_unique<CFrameSourceBus>();
+  } else {
+    m_frame_source = std::make_unique<CFrameSourceV4L2>();
+  }
 #endif
   if (!m_frame_source->open(video_path, desired_input_width,
                             desired_input_height)) {
@@ -463,7 +471,7 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
 
   // --- Initial Setup and Validation ---
 #ifndef DE_ANDROID
-  if (!m_frame_source->isOpen()) {
+  if (!m_source_is_frame_bus && !m_frame_source->isOpen()) {
     std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
               << "FATAL ERROR:" << _INFO_CONSOLE_TEXT
               << " could not open camera at " << _ERROR_CONSOLE_TEXT_
@@ -471,8 +479,9 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
     return;
   }
 #endif
-  // On Android the frame-bus client reconnects inside readFrame(), so a
-  // source that is not up yet is handled by the read path (AN-0204).
+  // On the frame bus the client reconnects inside readFrame(), so a
+  // source that is not up yet is handled by the read path (AN-0204,
+  // CA-0055).
 
   // Capture the first frame to get dimensions. This only needs to happen once.
   // DE-0279: a rect dragged while the feed is mid split/merge waits out

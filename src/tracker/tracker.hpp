@@ -120,7 +120,8 @@ public:
             uint16_t frame_to_skip_between_track_process,
             int desired_input_width = 0, int desired_input_height = 0,
             bool crosshair = true, bool de_camera_draw = false,
-            double max_template_fraction = 0.0);
+            double max_template_fraction = 0.0,
+            bool source_is_frame_bus = false);
 
   bool uninit();
   void track(const float x, const float y, const float radius);
@@ -183,7 +184,8 @@ private:
 
   bool m_islegacy = false;
   // capture source spec: a /dev/video path on Linux, the frame-bus
-  // producer socket path on Android (AN-0204)
+  // producer socket path on Android (AN-0204) and on Linux when
+  // camera.source=framebus (CA-0055)
   std::string m_video_path;
   enum ENUM_TRACKER_TYPE m_active_tracker;
   // List of tracker types in OpenCV 3.4.1
@@ -200,9 +202,15 @@ private:
   // videoio in the NDK OpenCV build and no /dev/video nodes to open.
   CFrameBusCapture m_frame_bus_capture;
 #else
-  // GL-0224: V4L2 in production, drawn feed frames in the sim build.
+  // GL-0224: V4L2 in production, drawn feed frames in the sim build,
+  // CFrameSourceBus when camera.source=framebus (CA-0055).
   std::unique_ptr<CFrameSource> m_frame_source;
 #endif
+  // CA-0055: true when live frames arrive on the frame bus - always on
+  // Android, on Linux only when camera.source=framebus is configured.
+  // It gates the isOpen() fail-fast check: the bus reconnects inside
+  // read(), so "not up yet" is not a dead camera.
+  bool m_source_is_frame_bus = false;
   CCallBack_Tracker *m_callback_tracker;
 
   std::string m_output_video_path;

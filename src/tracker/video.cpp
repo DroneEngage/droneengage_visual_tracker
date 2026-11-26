@@ -11,11 +11,15 @@
  #include <fcntl.h>
  #include <unistd.h>
  #include <sys/ioctl.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
  #include <linux/videodev2.h>
  #include <errno.h>
 
+#include <opencv2/imgproc.hpp>
 
 #include "../de_common/helpers/colors.hpp"
+#include "../de_common/helpers/helpers.hpp"
 
 #include "video.hpp"
 
@@ -207,19 +211,11 @@ int CVideo::findVideoDeviceIndex(const std::string& targetDeviceName) {
 }
 
 
-#ifdef DE_ANDROID
-
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <opencv2/imgproc.hpp>
-
-#include "../de_common/helpers/helpers.hpp"
-
 /**
- * How long read() waits for a fresh slot before reporting a failure.
- * The capture loop's MAX_READ_FAILURES counter then trips on a producer
- * that is dead for ~25 s, while a bus that simply starts after the
- * module never reaches it.
+ * How long read() waits for a fresh slot before reporting a failure,
+ * reconnect backoff included. The capture loop's MAX_READ_FAILURES
+ * counter then trips on a producer that is dead for ~25 s, while a bus
+ * that simply starts after the module never reaches it.
  */
 static constexpr uint64_t FRAME_BUS_READ_TIMEOUT_US = 500000;
 
@@ -322,8 +318,18 @@ bool CFrameBusCapture::read (cv::Mat& frame)
                       << m_socket_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
         }
 
+        const uint64_t now_us = get_time_usec_monotonic();
+        if (now_us >= deadline_us)
+        {
+            return false;
+        }
+
+        // CA-0051: waitNext() sleeps on the ring's write_seq futex word
+        // - the producer's commit wake lands at once, no fixed poll. A
+        // clean exit wakes through the gone sentinel, a kill is seen on
+        // the socket EOF peek.
         de::framebus::FrameView view;
-        if (m_client.latest(view))
+        if (!m_client.waitNext(view, deadline_us - now_us))
         {
             if (m_client.producerGone())
             {
@@ -332,48 +338,47 @@ bool CFrameBusCapture::read (cv::Mat& frame)
                 m_client.close();
                 continue;
             }
-
-            if (view.seq != m_last_seq && view.payload_len != 0)
-            {
-                m_last_seq = view.seq;
-                frame = viewToBgr(view);
-                if (frame.empty())
-                {
-                    continue;
-                }
-
-                if (!m_size_logged)
-                {
-                    m_size_logged = true;
-                    if (m_expected_width > 0 && m_expected_height > 0
-                        && (frame.cols != m_expected_width || frame.rows != m_expected_height))
-                    {
-                        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "WARNING:" << _INFO_CONSOLE_TEXT
-                                  << " frame bus delivers " << _ERROR_CONSOLE_TEXT_
-                                  << frame.cols << "x" << frame.rows
-                                  << _INFO_CONSOLE_TEXT << " not the configured "
-                                  << _ERROR_CONSOLE_TEXT_ << m_expected_width << "x" << m_expected_height
-                                  << _INFO_CONSOLE_TEXT << " - check framebus.config.json vs camera.desired_input_width/height"
-                                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                    }
-                }
-
-                return true;
-            }
+            return false;   // read timeout - the caller counts it like an empty V4L2 read
         }
-        else if (m_client.producerGone())
+
+        if (view.seq == m_last_seq || view.payload_len == 0)
         {
-            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus producer gone - reconnecting"
-                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
-            m_client.close();
             continue;
         }
+        m_last_seq = view.seq;
+        ++m_frames_received;
 
-        if (get_time_usec_monotonic() >= deadline_us)
+        frame = viewToBgr(view);
+        if (frame.empty())
         {
-            return false;
+            continue;   // torn slot - take the next commit
         }
-        wait_time_nsec(0, 4000000);   // 4 ms poll slice
+
+        if (!m_size_logged)
+        {
+            m_size_logged = true;
+            if (m_expected_width > 0 && m_expected_height > 0
+                && (frame.cols != m_expected_width || frame.rows != m_expected_height))
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "WARNING:" << _INFO_CONSOLE_TEXT
+                          << " frame bus delivers " << _ERROR_CONSOLE_TEXT_
+                          << frame.cols << "x" << frame.rows
+                          << _INFO_CONSOLE_TEXT << " not the configured "
+                          << _ERROR_CONSOLE_TEXT_ << m_expected_width << "x" << m_expected_height
+                          << _INFO_CONSOLE_TEXT << " - check framebus.config.json vs camera.desired_input_width/height"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            }
+        }
+
+        if (m_frames_received == 1 || (m_frames_received % 60) == 0)
+        {
+            std::cout << _INFO_CONSOLE_TEXT << "frame bus frames: " << _LOG_CONSOLE_BOLD_TEXT
+                      << m_frames_received << _INFO_CONSOLE_TEXT
+                      << " latest " << _LOG_CONSOLE_BOLD_TEXT
+                      << frame.cols << "x" << frame.rows << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+
+        return true;
     }
 }
 
@@ -457,4 +462,54 @@ cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
            : bgr(cv::Rect(0, 0, width, height)).clone();
 }
 
-#endif // DE_ANDROID
+bool CFrameSourceBus::open (const std::string& source_path,
+                            int desired_width, int desired_height)
+{
+    m_capture.setExpectedSize(desired_width, desired_height);
+    m_frame_width = desired_width;
+    m_frame_height = desired_height;
+
+    std::cout << _INFO_CONSOLE_TEXT << "Connecting to frame bus: " << _LOG_CONSOLE_BOLD_TEXT
+              << source_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    if (!m_capture.open(source_path))
+    {
+        // not fatal - the bus may come up after the module; read()
+        // keeps retrying like a re-created v4l2loopback device
+        std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus not reachable yet - capture loop will retry"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    }
+
+    if (m_frame_width <= 0 || m_frame_height <= 0)
+    {
+        // no desired size in config: take the real size off the first
+        // frame (it also reconnects when the producer is still down)
+        cv::Mat probe;
+        if (m_capture.read(probe))
+        {
+            m_frame_width = probe.cols;
+            m_frame_height = probe.rows;
+        }
+    }
+    return true;
+}
+
+bool CFrameSourceBus::read (cv::Mat& frame)
+{
+    if (!m_capture.read(frame))
+    {
+        return false;
+    }
+    m_frame_width = frame.cols;
+    m_frame_height = frame.rows;
+    return true;
+}
+
+bool CFrameSourceBus::isOpen () const
+{
+    return m_capture.isOpen();
+}
+
+void CFrameSourceBus::close ()
+{
+    m_capture.close();
+}

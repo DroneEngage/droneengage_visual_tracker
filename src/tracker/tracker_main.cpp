@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <stdio.h>
@@ -93,7 +94,7 @@ bool CTrackerMain::init() {
       m_output_video_device,
       m_frames_to_skip_between_messages, m_frame_to_skip_between_track_process,
       m_desired_input_width, m_desired_input_height, m_crosshair,
-      m_de_camera_draw, m_max_template_fraction);
+      m_de_camera_draw, m_max_template_fraction, m_source_is_frame_bus);
   if (ok == false) {
     std::cout << _ERROR_CONSOLE_BOLD_TEXT_
               << "FATAL ERROR:" << _INFO_CONSOLE_TEXT
@@ -295,7 +296,44 @@ bool CTrackerMain::readConfigParameters() {
     Json_de camera = m_jsonConfig["camera"];
 
 #if !defined(DE_ANDROID) && !DE_SIM_BUILD
-    if (camera.contains("source_video_device_name")) {
+    // CA-0055: camera.source picks the live input transport - "v4l2"
+    // (default, the pipeline as today) or "framebus" (the bus channel
+    // socket path in camera.frame_bus_socket).
+    std::string video_source = "v4l2";
+    if (camera.contains("source") && camera["source"].is_string()) {
+      video_source = camera["source"].get<std::string>();
+      std::transform(video_source.begin(), video_source.end(),
+                     video_source.begin(),
+                     [](unsigned char c){ return std::tolower(c); });
+    }
+    if (video_source == "framebus") {
+      m_source_is_frame_bus = true;
+      if (!camera.contains("frame_bus_socket") ||
+          !camera["frame_bus_socket"].is_string() ||
+          camera["frame_bus_socket"].get<std::string>().empty()) {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                  << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                  << CConfigFile::getInstance().getFileName()
+                  << " does not have field " << _ERROR_CONSOLE_TEXT_
+                  << "[camera.frame_bus_socket]" << _NORMAL_CONSOLE_TEXT_
+                  << std::endl;
+        return false;
+      }
+      m_source_video_device = camera["frame_bus_socket"].get<std::string>();
+      std::cout << _LOG_CONSOLE_BOLD_TEXT << "Using camera.source framebus:"
+                << _INFO_CONSOLE_BOLD_TEXT << m_source_video_device
+                << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    } else if (video_source != "v4l2") {
+      std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                << "FATAL ERROR: " << _INFO_CONSOLE_TEXT
+                << "invalid camera.source " << _ERROR_CONSOLE_TEXT_
+                << video_source << _INFO_CONSOLE_TEXT
+                << " - expected v4l2 or framebus" << _NORMAL_CONSOLE_TEXT_
+                << std::endl;
+      return false;
+    }
+
+    if (!m_source_is_frame_bus && camera.contains("source_video_device_name")) {
       const int video_index = CVideo::findVideoDeviceIndex(
           camera["source_video_device_name"].get<std::string>());
       if (video_index != -1) {
@@ -401,8 +439,9 @@ bool CTrackerMain::readConfigParameters() {
 
 #if !defined(DE_ANDROID) && !DE_SIM_BUILD
     // If desired size not provided, display max available video size
+    // (V4L2 only - the bus channel carries no resolution enum)
     if (m_desired_input_width == 0 && m_desired_input_height == 0 &&
-        !m_source_video_device.empty()) {
+        !m_source_is_frame_bus && !m_source_video_device.empty()) {
       unsigned int max_w = 0, max_h = 0;
       if (CVideo::getMaxSupportedResolution(m_source_video_device, max_w,
                                             max_h)) {

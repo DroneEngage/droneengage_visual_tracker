@@ -9,10 +9,10 @@
 #include <sys/ioctl.h>
 #include <linux/videodev2.h>
 
-#ifdef DE_ANDROID
 #include <opencv2/core.hpp>
 #include "../de_common/de_framebus/frame_bus_client.hpp"
-#endif
+
+#include "frame_source.hpp" // CFrameSource - the capture seam (GL-0224)
 
 namespace de
 {
@@ -54,16 +54,15 @@ class CVideo
         static std::string trim(const std::string& str);
 };
 
-#ifdef DE_ANDROID
 /**
- * @brief Android frame source (AN-0204): the frame bus replaces V4L2 -
- *        the app camera service owns a shared-memory ring behind a Unix
- *        socket (de_common CFrameBusClient, AN-0196/AN-0197). read()
- *        polls the newest slot and hands out a BGR cv::Mat so the
- *        tracking pipeline sees the same frame shape a V4L2 read gave
- *        it. The default camera profile is requested on every
- *        (re)connect by writing "profile=default" on the bus control
- *        channel.
+ * @brief Frame-bus source (AN-0204 Android, CA-0055 Linux): the frame
+ *        bus replaces V4L2 - a producer owns a shared-memory ring behind
+ *        a Unix socket (de_common CFrameBusClient, AN-0196/AN-0197).
+ *        read() waits on the ring's write_seq futex word (CA-0051) and
+ *        hands out a BGR cv::Mat so the tracking pipeline sees the same
+ *        frame shape a V4L2 read gave it. The default camera profile is
+ *        requested on every (re)connect by writing "profile=default" on
+ *        the bus control channel.
  */
 class CFrameBusCapture
 {
@@ -113,11 +112,39 @@ class CFrameBusCapture
         de::framebus::CFrameBusClient m_client;
         std::string m_socket_path;
         uint64_t m_last_seq = 0;
+        uint64_t m_frames_received = 0;
         int m_expected_width = 0;
         int m_expected_height = 0;
         bool m_size_logged = false;
 };
-#endif // DE_ANDROID
+
+/**
+ * @brief CFrameSource over the frame bus for Linux (CA-0055): the
+ *        GL-0224 seam lets CTracker pick v4l2 or framebus by config with
+ *        no second member path. open() tries the first connect but a
+ *        dead producer is not fatal - the bus may come up after the
+ *        module and read() reconnects, the same contract the Android
+ *        path gives. frameWidth()/frameHeight() report the desired size
+ *        until the first real frame corrects them.
+ */
+class CFrameSourceBus : public CFrameSource
+{
+    public:
+
+        bool open (const std::string& source_path,
+                   int desired_width, int desired_height) override;
+        bool read (cv::Mat& frame) override;
+        bool isOpen () const override;
+        void close () override;
+        int frameWidth () const override { return m_frame_width; }
+        int frameHeight () const override { return m_frame_height; }
+
+    private:
+
+        CFrameBusCapture m_capture;
+        int m_frame_width = 0;
+        int m_frame_height = 0;
+};
 
 }
 }
