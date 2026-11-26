@@ -36,7 +36,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 10)
-set(BUGFIX_VERSION 15)
+set(BUGFIX_VERSION 16)
 
 
 # de_common sync check: the vendored submodule must contain the commit
@@ -212,6 +212,7 @@ file(GLOB folder_uavos "./src/de_common/*.cpp")
 file(GLOB folder_uavos1 "./src/de_common/de_databus/*.cpp")
 file(GLOB folder_uavos2 "./src/de_common/helpers/*.cpp")
 file(GLOB folder_framebus "./src/de_common/de_framebus/*.cpp")
+list(FILTER folder_framebus EXCLUDE REGEX "frame_bus_test_producer\\.cpp$")
 file(GLOB folder_de_sim "./src/de_common/de_sim/*.cpp")
 set(files ${folder_src} ${folder_uavos} ${folder_uavos1} ${folder_uavos2} ${folder_framebus} ${folder_tracker})
 
