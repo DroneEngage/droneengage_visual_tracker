@@ -387,16 +387,19 @@ bool CFrameBusCapture::read (cv::Mat& frame)
  * The payload is copied out of shared memory first. The slot seqlock
  * (seq_end vs seq) is read after the copy. A mismatch means the producer
  * rewrote the slot during the copy: the frame is dropped (empty Mat).
+ * Shared by the raw-producer capture (Android) and the channel capture
+ * (CA-0059): the slot layout is the same on both buses.
  */
-cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
+static cv::Mat slotPayloadToBgr (
+    const volatile de::framebus::FrameBusSlotHeader* hdr,
+    const uint8_t* payload, size_t payload_len, uint64_t seq)
 {
-    if (view.header == nullptr || view.payload == nullptr)
+    if (hdr == nullptr || payload == nullptr)
     {
         return cv::Mat();
     }
 
     // Read the header fields once; the producer may rewrite them.
-    const volatile de::framebus::FrameBusSlotHeader* hdr = view.header;
     const int      width  = static_cast<int>(hdr->width);
     const int      height = static_cast<int>(hdr->height);
     const int      stride = static_cast<int>(hdr->stride);
@@ -420,22 +423,24 @@ cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
             code = cv::COLOR_GRAY2BGR; break;
         case de::framebus::FRAME_FORMAT_RGBA8888:
             type = CV_8UC4; code = cv::COLOR_RGBA2BGR; break;
+        case channel_wire::kFrameFormatI420:
+            rows = height + height / 2; code = cv::COLOR_YUV2BGR_I420; break;
         default:
             return cv::Mat();
     }
     needed = static_cast<size_t>(stride) * rows;
-    if (view.payload_len < needed)
+    if (payload_len < needed)
     {
         return cv::Mat();
     }
 
     // 1) copy out of shared memory
     std::vector<uint8_t> copy(needed);
-    memcpy(copy.data(), view.payload, needed);
+    memcpy(copy.data(), payload, needed);
 
     // 2) seqlock check after the copy: changed = torn, drop the frame
     std::atomic_thread_fence(std::memory_order_acquire);
-    if (hdr->seq_end != view.seq || hdr->seq != view.seq)
+    if (hdr->seq_end != seq || hdr->seq != seq)
     {
         return cv::Mat();
     }
@@ -462,6 +467,170 @@ cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
            : bgr(cv::Rect(0, 0, width, height)).clone();
 }
 
+cv::Mat CFrameBusCapture::viewToBgr (const de::framebus::FrameView& view)
+{
+    return slotPayloadToBgr(view.header, view.payload,
+                            view.payload_len, view.seq);
+}
+
+/**
+ * de_capture channel socket (group B) -> BGR frames, the CA-0059 Linux
+ * path. Same read discipline as CFrameBusCapture: reconnect inside
+ * read(), count a timeout as one failed read. Differences: the connect
+ * runs the FrameBusChannelRequest handshake, asks for the
+ * desired_input_* profile when configured, and the reply cam_id tracks
+ * route changes for consumeRouteChanged().
+ */
+bool CFrameBusChannelCapture::open (const std::string& socket_path,
+                                    int desired_width, int desired_height)
+{
+    m_socket_path    = socket_path;
+    m_desired_width  = desired_width;
+    m_desired_height = desired_height;
+    m_native_request = false;
+    m_last_seq = 0;
+    m_size_logged = false;
+    m_client.resetCameraId();
+
+    if (socket_path.empty())
+    {
+        return false;
+    }
+
+    return tryConnect();
+}
+
+bool CFrameBusChannelCapture::tryConnect ()
+{
+    const uint32_t req_w = m_native_request || m_desired_width  <= 0
+        ? 0 : (uint32_t) m_desired_width;
+    const uint32_t req_h = m_native_request || m_desired_height <= 0
+        ? 0 : (uint32_t) m_desired_height;
+
+    if (m_client.connect(m_socket_path, req_w, req_h, 0, 0, "de_tracker"))
+    {
+        return true;
+    }
+
+    // a profile the worker cannot serve is refused with
+    // kResultNoRing/kResultTimeout; the native ring always exists -
+    // fall back once and stay on it
+    if (!m_native_request && (req_w != 0 || req_h != 0)
+        && m_client.resultError() <= -4)
+    {
+        m_native_request = true;
+        return m_client.connect(m_socket_path, 0, 0, 0, 0, "de_tracker");
+    }
+    return false;
+}
+
+void CFrameBusChannelCapture::close ()
+{
+    m_client.close();
+}
+
+bool CFrameBusChannelCapture::isOpen () const
+{
+    return m_client.connected();
+}
+
+bool CFrameBusChannelCapture::read (cv::Mat& frame)
+{
+    const uint64_t deadline_us = get_time_usec_monotonic() + FRAME_BUS_READ_TIMEOUT_US;
+
+    for (;;)
+    {
+        if (!m_client.connected())
+        {
+            if (!tryConnect())
+            {
+                if (get_time_usec_monotonic() >= deadline_us)
+                {
+                    return false;
+                }
+                wait_time_nsec(0, 100000000);   // 100 ms reconnect backoff
+                continue;
+            }
+            m_last_seq = 0;
+            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "frame bus connected: " << _INFO_CONSOLE_TEXT
+                      << m_socket_path
+                      << " cam_id:" << _LOG_CONSOLE_BOLD_TEXT << m_client.servedCamId()
+                      << _INFO_CONSOLE_TEXT << " "
+                      << m_client.servedWidth() << "x" << m_client.servedHeight()
+                      << " format:" << m_client.servedFormat()
+                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+
+        const uint64_t now_us = get_time_usec_monotonic();
+        if (now_us >= deadline_us)
+        {
+            return false;
+        }
+
+        // same futex discipline as the Android path (CA-0051): the
+        // commit wake lands at once; a manager close is the socket EOF
+        // peek - on a route change the next connect replies with the
+        // new cam_id.
+        FrameBusChannelView view;
+        if (!m_client.waitNext(view, deadline_us - now_us))
+        {
+            if (m_client.producerGone())
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "frame bus channel closed - reconnecting"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                m_client.close();
+                continue;
+            }
+            return false;   // read timeout - the caller counts it like an empty V4L2 read
+        }
+
+        if (view.seq == m_last_seq || view.payload_len == 0)
+        {
+            continue;
+        }
+        m_last_seq = view.seq;
+        ++m_frames_received;
+
+        frame = channelViewToBgr(view);
+        if (frame.empty())
+        {
+            continue;   // torn slot - take the next commit
+        }
+
+        if (!m_size_logged)
+        {
+            m_size_logged = true;
+            if (m_expected_width > 0 && m_expected_height > 0
+                && (frame.cols != m_expected_width || frame.rows != m_expected_height))
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "WARNING:" << _INFO_CONSOLE_TEXT
+                          << " frame bus delivers " << _ERROR_CONSOLE_TEXT_
+                          << frame.cols << "x" << frame.rows
+                          << _INFO_CONSOLE_TEXT << " not the configured "
+                          << _ERROR_CONSOLE_TEXT_ << m_expected_width << "x" << m_expected_height
+                          << _INFO_CONSOLE_TEXT << " - check framebus.config.json vs camera.desired_input_width/height"
+                          << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            }
+        }
+
+        if (m_frames_received == 1 || (m_frames_received % 60) == 0)
+        {
+            std::cout << _INFO_CONSOLE_TEXT << "frame bus frames: " << _LOG_CONSOLE_BOLD_TEXT
+                      << m_frames_received << _INFO_CONSOLE_TEXT
+                      << " latest " << _LOG_CONSOLE_BOLD_TEXT
+                      << frame.cols << "x" << frame.rows << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+
+        return true;
+    }
+}
+
+cv::Mat CFrameBusChannelCapture::channelViewToBgr (const FrameBusChannelView& view)
+{
+    return slotPayloadToBgr(view.header, view.payload,
+                            view.payload_len, view.seq);
+}
+
 bool CFrameSourceBus::open (const std::string& source_path,
                             int desired_width, int desired_height)
 {
@@ -471,10 +640,10 @@ bool CFrameSourceBus::open (const std::string& source_path,
 
     std::cout << _INFO_CONSOLE_TEXT << "Connecting to frame bus: " << _LOG_CONSOLE_BOLD_TEXT
               << source_path << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    if (!m_capture.open(source_path))
+    if (!m_capture.open(source_path, desired_width, desired_height))
     {
-        // not fatal - the bus may come up after the module; read()
-        // keeps retrying like a re-created v4l2loopback device
+        // not fatal - de_capture and its routes come up in any order;
+        // read() keeps retrying like a re-created v4l2loopback device
         std::cout << _LOG_CONSOLE_BOLD_TEXT << "frame bus not reachable yet - capture loop will retry"
                   << _NORMAL_CONSOLE_TEXT_ << std::endl;
     }

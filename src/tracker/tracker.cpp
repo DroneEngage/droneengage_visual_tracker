@@ -263,6 +263,15 @@ bool CTracker::readFrame(cv::Mat &frame) {
 #endif
 }
 
+bool CTracker::frameSourceRouteChanged() {
+#ifdef DE_ANDROID
+  // the Android producer bus has no channel routes - same producer always
+  return false;
+#else
+  return m_frame_source ? m_frame_source->consumeRouteChanged() : false;
+#endif
+}
+
 void CTracker::destroyVirtualVideoDevice() {
   if (m_buffers) // Only proceed if m_buffers was allocated
   {
@@ -674,6 +683,36 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
       wait_time_nsec(0, 200000000);   // 200 ms failure backoff
 
       continue;
+    }
+
+    // CA-0059: a route change on the channel socket means this frame is
+    // a DIFFERENT camera, not the old feed resumed - the held box is a
+    // position on the old image. Drop the lock and report lost instead
+    // of letting the DE-0279 resize path reseed it onto the new camera.
+    if (frameSourceRouteChanged()) {
+      std::cout << _INFO_CONSOLE_BOLD_TEXT
+                << "frame bus route changed to a new camera ("
+                << _LOG_CONSOLE_TEXT << frame.cols << "x" << frame.rows
+                << _INFO_CONSOLE_BOLD_TEXT
+                << ") - lock dropped, reporting lost"
+                << _NORMAL_CONSOLE_TEXT_ << std::endl;
+      m_have_last_bbox = false;
+      m_reacquire_deadline = std::chrono::steady_clock::time_point();
+      m_is_tracking_active_initial = false;
+      track_success = false;
+      m_valid_track = false;
+      if (current_valid_track_status) {
+        current_valid_track_status = false;
+        if (m_callback_tracker)
+          m_callback_tracker->onTrackStatusChanged(
+              TrackingTarget_STATUS_TRACKING_LOST);
+      }
+      // geometry follows the new feed
+      m_image_width = frame.cols;
+      m_image_height = frame.rows;
+      center_x = frame.cols / 2;
+      center_y = frame.rows / 2;
+      m_consecutive_read_failures = 0;
     }
 
     // Feed gap ended: the lock held through it. Arm the re-acquire window

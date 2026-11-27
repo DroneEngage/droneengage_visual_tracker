@@ -165,6 +165,14 @@ protected:
    */
   bool readFrame(cv::Mat &frame);
 
+  /**
+   * CA-0059: true once after the capture source started serving a
+   * different camera - on a de_capture channel socket a route change.
+   * The track loop drops the lock then; V4L2, sim and the Android
+   * producer bus always return false.
+   */
+  bool frameSourceRouteChanged();
+
 protected:
   /**
    * output from 0 to 1.0

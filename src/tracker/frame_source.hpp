@@ -55,6 +55,15 @@ public:
     /// the negotiated frame size (valid after a successful open)
     virtual int frameWidth() const = 0;
     virtual int frameHeight() const = 0;
+
+    /**
+     * @brief true once after the source started serving a different
+     *        camera - on a de_capture channel a route change. The
+     *        tracker drops its lock then (CA-0059); sources that cannot
+     *        change camera (V4L2, sim, the Android producer bus)
+     *        keep the default.
+     */
+    virtual bool consumeRouteChanged() { return false; }
 };
 
 /**
