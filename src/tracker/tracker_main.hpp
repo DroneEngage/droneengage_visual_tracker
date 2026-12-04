@@ -158,6 +158,8 @@ namespace tracker
             {
                 return m_overlay_target;
             }
+            // the wire `cam` on 1043/1044 (CA-0089); "" = field absent
+            std::string currentSourceCamId() const;
         private:
             bool readConfigParameters();
             void reloadParametersIfConfigChanged();

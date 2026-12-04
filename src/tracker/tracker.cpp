@@ -272,6 +272,15 @@ bool CTracker::frameSourceRouteChanged() {
 #endif
 }
 
+std::string CTracker::frameSourceCamId() const {
+#ifdef DE_ANDROID
+  // the Android producer bus handshake carries no cam_id
+  return "";
+#else
+  return m_frame_source ? m_frame_source->currentCamId() : std::string();
+#endif
+}
+
 void CTracker::destroyVirtualVideoDevice() {
   if (m_buffers) // Only proceed if m_buffers was allocated
   {

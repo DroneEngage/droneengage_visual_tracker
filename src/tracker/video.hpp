@@ -233,6 +233,12 @@ class CFrameSourceBus : public CFrameSource
         {
             return m_capture.consumeRouteChanged();
         }
+        /// CA-0089: the routed camera's id from the channel reply (""
+        /// while not connected)
+        std::string currentCamId () const override
+        {
+            return m_capture.servedCamId();
+        }
         int frameWidth () const override { return m_frame_width; }
         int frameHeight () const override { return m_frame_height; }
 

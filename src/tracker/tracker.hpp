@@ -136,6 +136,13 @@ public:
 
   bool isTrackingValid() const { return m_valid_track; };
 
+  /**
+   * CA-0089: cam_id of the camera the capture source serves now - the
+   * de_capture channel reply's id on the frame bus, "" on V4L2, sim and
+   * the Android producer bus (the configured cam_id covers them).
+   */
+  std::string frameSourceCamId() const;
+
 
 
 protected:

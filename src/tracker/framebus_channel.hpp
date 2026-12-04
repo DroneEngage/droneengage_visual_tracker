@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <string>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -182,7 +183,13 @@ public:
     uint32_t    servedHeight () const { return m_served_height; }
     uint32_t    servedFormat () const { return m_served_format; }
     uint32_t    servedFps    () const { return m_served_fps; }
-    std::string servedCamId  () const { return m_cam_id; }
+    // CA-0089: read off the capture thread too (the tracking messages
+    // stamp it) - the mutex covers connect()/close() rewriting it
+    std::string servedCamId  () const
+    {
+        std::lock_guard<std::mutex> lock(m_cam_id_mutex);
+        return m_cam_id;
+    }
     int32_t     resultError  () const { return m_result; }
 
     /**
@@ -201,7 +208,11 @@ public:
 
     /** @brief drop the cam_id memory so the next connect counts as the
      *         first - used when the caller re-opens the source. */
-    void resetCameraId () { m_previous_cam_id.clear(); }
+    void resetCameraId ()
+    {
+        std::lock_guard<std::mutex> lock(m_cam_id_mutex);
+        m_previous_cam_id.clear();
+    }
 
 private:
     bool readFull  (void* buffer, size_t len);
@@ -230,6 +241,9 @@ private:
     uint32_t    m_served_height = 0;
     uint32_t    m_served_format = 0;
     uint32_t    m_served_fps    = 0;
+    // guards m_cam_id/m_previous_cam_id: servedCamId() is read off the
+    // capture thread by the message path (CA-0089)
+    mutable std::mutex m_cam_id_mutex;
     std::string m_cam_id;
     std::string m_previous_cam_id;
 };
@@ -362,15 +376,19 @@ inline bool CFrameBusChannelClient::connect (const std::string& socket_path,
     m_served_fps    = reply.fps;
     char cam_id[sizeof(reply.cam_id) + 1] {};
     std::memcpy(cam_id, reply.cam_id, sizeof(reply.cam_id));
-    m_cam_id = cam_id;
 
-    // CA-0059: the manager moved this channel to a different camera -
-    // the lock held on the old feed is meaningless on the new one.
-    if (!m_previous_cam_id.empty() && m_previous_cam_id != m_cam_id)
     {
-        m_route_changed = true;
+        std::lock_guard<std::mutex> lock(m_cam_id_mutex);
+        m_cam_id = cam_id;
+
+        // CA-0059: the manager moved this channel to a different camera -
+        // the lock held on the old feed is meaningless on the new one.
+        if (!m_previous_cam_id.empty() && m_previous_cam_id != m_cam_id)
+        {
+            m_route_changed = true;
+        }
+        m_previous_cam_id = m_cam_id;
     }
-    m_previous_cam_id = m_cam_id;
     return true;
 }
 
@@ -387,7 +405,10 @@ inline void CFrameBusChannelClient::close ()
     m_producer_gone = false;
     m_last_seq      = 0;
     m_result        = 0;
-    m_cam_id.clear();
+    {
+        std::lock_guard<std::mutex> lock(m_cam_id_mutex);
+        m_cam_id.clear();
+    }
 }
 
 inline bool CFrameBusChannelClient::reconnect ()

@@ -19,6 +19,14 @@ void CTracker_Facade::applyOverlayTarget(Json_de &message) const {
   }
 }
 
+void CTracker_Facade::applySourceCamId(Json_de &message) const {
+  const std::string cam_id =
+      de::tracker::CTrackerMain::getInstance().currentSourceCamId();
+  if (!cam_id.empty()) {
+    message["cam"] = cam_id;
+  }
+}
+
 void CTracker_Facade::sendTrackingTargetsLocation(
     const std::string &target_party_id, const Json_de targets_location,
     const Json_de extra) const {
@@ -30,6 +38,7 @@ void CTracker_Facade::sendTrackingTargetsLocation(
   if (extra.is_object()) {
     for (auto it = extra.begin(); it != extra.end(); ++it) message[it.key()] = it.value();
   }
+  applySourceCamId(message);
 
 #ifdef DDEBUG
   std::cout << "tracking:" << targets_location.dump() << std::endl;
@@ -56,6 +65,7 @@ void CTracker_Facade::sendTrackingTargetStatus(
       {"b", tracking_camera_direction},
       {"c", ai_priority}
   };
+  applySourceCamId(message);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_TrackingTarget_STATUS, true);
@@ -71,6 +81,7 @@ void CTracker_Facade::sendTrackingConfig(
       de::tracker::CTrackerMain::getInstance();
 
   Json_de message = {{"a", 2}};
+  applySourceCamId(message);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_TrackingTarget_STATUS, true);

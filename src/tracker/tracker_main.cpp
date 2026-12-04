@@ -551,6 +551,23 @@ bool CTrackerMain::readConfigParameters() {
   return true;
 }
 
+/**
+ * CA-0089: the cam_id the tracking messages stamp as `cam`. On the
+ * de_capture channel source the reply names the routed camera - ""
+ * until the first connect, so the field stays absent instead of
+ * carrying a possibly wrong configured id. V4L2, sim and the Android
+ * producer bus cannot name their camera; the configured cam_id covers
+ * them ("" when the operator set none).
+ */
+std::string CTrackerMain::currentSourceCamId() const {
+#ifndef DE_ANDROID
+  if (m_source_is_frame_bus) {
+    return m_tracker ? m_tracker->frameSourceCamId() : std::string();
+  }
+#endif
+  return m_cam_id;
+}
+
 bool CTrackerMain::uninit() {
   // exit thread.
   if (m_exit_thread == true) {

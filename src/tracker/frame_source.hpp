@@ -64,6 +64,14 @@ public:
      *        keep the default.
      */
     virtual bool consumeRouteChanged() { return false; }
+
+    /**
+     * @brief cam_id of the camera this source serves now (CA-0089), ""
+     *        when the source cannot name one. The de_capture channel
+     *        source reports the reply's cam_id; V4L2 and sim keep ""
+     *        and the configured cam_id covers them.
+     */
+    virtual std::string currentCamId() const { return ""; }
 };
 
 /**
