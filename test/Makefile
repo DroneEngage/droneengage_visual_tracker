@@ -2,7 +2,7 @@ CXX = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -g
 OPENCV_CFLAGS := $(shell pkg-config --cflags opencv4 2>/dev/null || echo -I/usr/include/opencv4)
 OPENCV_LIBS := $(shell pkg-config --libs opencv4 2>/dev/null || echo -lopencv_tracking -lopencv_video -lopencv_imgproc -lopencv_core)
-TARGETS = test_lock_on test_capabilities test_tracker_sim test_tracker_hold
+TARGETS = test_lock_on test_capabilities test_tracker_sim test_tracker_hold test_camera_orientation
 
 .PHONY: all clean test
 
@@ -37,11 +37,15 @@ test_tracker_hold: test_tracker_hold.cpp ../src/tracker/tracker.cpp ../src/track
 		../src/de_common/helpers/helpers.cpp \
 		-lpthread $(OPENCV_LIBS)
 
+test_camera_orientation: test_camera_orientation.cpp ../src/tracker/camera_orientation.hpp
+	$(CXX) $(CXXFLAGS) -o $@ test_camera_orientation.cpp
+
 test: $(TARGETS)
 	./test_lock_on
 	./test_capabilities
 	./test_tracker_sim
 	./test_tracker_hold
+	./test_camera_orientation
 
 clean:
 	rm -f $(TARGETS)

@@ -672,31 +672,11 @@ void CTrackerMain::onTrack(const float &x, const float &y, const float &width,
   double delta_x, delta_y, delta_z;
   delta_z = 0.0;
 
-  switch (m_camera_orientation) {
-  case DEF_TRACK_ORIENTATION_DEG_0:
-    delta_x = m_ema_x;
-    delta_y = m_ema_y;
-    break;
-  case DEF_TRACK_ORIENTATION_DEG_90:
-    delta_x = m_ema_y;
-    delta_y = -m_ema_x;
-    break;
-
-  case DEF_TRACK_ORIENTATION_DEG_180:
-    delta_x = -m_ema_x;
-    delta_y = -m_ema_y;
-    break;
-
-  case DEF_TRACK_ORIENTATION_DEG_270:
-    delta_x = -m_ema_y;
-    delta_y = -m_ema_x;
-    break;
-
-  default:
+  if (!applyCameraOrientation(m_camera_orientation, m_ema_x, m_ema_y,
+                              delta_x, delta_y)) {
     std::cerr << _ERROR_CONSOLE_BOLD_TEXT_
               << "Invalid camera orientation: " << m_camera_orientation
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
-    break;
   }
 
   if (m_camera_flipped) {

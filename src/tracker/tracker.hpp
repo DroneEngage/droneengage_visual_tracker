@@ -31,10 +31,7 @@
 #include "video.hpp"   // CFrameBusCapture - the Android frame source (AN-0204)
 #endif
 
-#define DEF_TRACK_ORIENTATION_DEG_0 0
-#define DEF_TRACK_ORIENTATION_DEG_90 1
-#define DEF_TRACK_ORIENTATION_DEG_180 2
-#define DEF_TRACK_ORIENTATION_DEG_270 3
+#include "camera_orientation.hpp" // DEF_TRACK_ORIENTATION_DEG_* + applyCameraOrientation
 
 // Delay in processing OnTrack by the unit is high, so sending a full rate
 // messages is not needed especially that mavlink module has its own timing and
