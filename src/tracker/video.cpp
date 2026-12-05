@@ -507,21 +507,30 @@ bool CFrameBusChannelCapture::tryConnect ()
     const uint32_t req_h = m_native_request || m_desired_height <= 0
         ? 0 : (uint32_t) m_desired_height;
 
-    if (m_client.connect(m_socket_path, req_w, req_h, 0, 0, "de_tracker"))
-    {
-        return true;
-    }
+    bool connected = m_client.connect(m_socket_path, req_w, req_h, 0, 0, "de_tracker");
 
     // a profile the worker cannot serve is refused with
     // kResultNoRing/kResultTimeout; the native ring always exists -
     // fall back once and stay on it
-    if (!m_native_request && (req_w != 0 || req_h != 0)
+    if (!connected && !m_native_request && (req_w != 0 || req_h != 0)
         && m_client.resultError() <= -4)
     {
         m_native_request = true;
-        return m_client.connect(m_socket_path, 0, 0, 0, 0, "de_tracker");
+        connected = m_client.connect(m_socket_path, 0, 0, 0, 0, "de_tracker");
     }
-    return false;
+    if (!connected)
+    {
+        return false;
+    }
+
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "frame bus connected: " << _INFO_CONSOLE_TEXT
+              << m_socket_path
+              << " cam_id:" << _LOG_CONSOLE_BOLD_TEXT << m_client.servedCamId()
+              << _INFO_CONSOLE_TEXT << " "
+              << m_client.servedWidth() << "x" << m_client.servedHeight()
+              << " format:" << m_client.servedFormat()
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+    return true;
 }
 
 void CFrameBusChannelCapture::close ()
@@ -552,13 +561,6 @@ bool CFrameBusChannelCapture::read (cv::Mat& frame)
                 continue;
             }
             m_last_seq = 0;
-            std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "frame bus connected: " << _INFO_CONSOLE_TEXT
-                      << m_socket_path
-                      << " cam_id:" << _LOG_CONSOLE_BOLD_TEXT << m_client.servedCamId()
-                      << _INFO_CONSOLE_TEXT << " "
-                      << m_client.servedWidth() << "x" << m_client.servedHeight()
-                      << " format:" << m_client.servedFormat()
-                      << _NORMAL_CONSOLE_TEXT_ << std::endl;
         }
 
         const uint64_t now_us = get_time_usec_monotonic();

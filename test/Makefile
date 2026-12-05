@@ -2,7 +2,7 @@ CXX = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -g
 OPENCV_CFLAGS := $(shell pkg-config --cflags opencv4 2>/dev/null || echo -I/usr/include/opencv4)
 OPENCV_LIBS := $(shell pkg-config --libs opencv4 2>/dev/null || echo -lopencv_tracking -lopencv_video -lopencv_imgproc -lopencv_core)
-TARGETS = test_lock_on test_capabilities test_tracker_sim test_tracker_hold test_camera_orientation test_cam_id
+TARGETS = test_lock_on test_capabilities test_tracker_sim test_tracker_hold test_camera_orientation test_cam_id test_framebus_connect_log
 
 .PHONY: all clean test
 
@@ -45,6 +45,13 @@ test_camera_orientation: test_camera_orientation.cpp ../src/tracker/camera_orien
 test_cam_id: test_cam_id.cpp ../src/tracker/framebus_channel.hpp ../src/tracker/frame_source.hpp
 	$(CXX) $(CXXFLAGS) -I../src $(OPENCV_CFLAGS) -o $@ test_cam_id.cpp -lpthread
 
+test_framebus_connect_log: test_framebus_connect_log.cpp ../src/tracker/video.cpp ../src/tracker/video.hpp ../src/tracker/framebus_channel.hpp ../src/de_common/de_framebus/frame_bus_client.cpp ../src/de_common/helpers/helpers.cpp
+	$(CXX) $(CXXFLAGS) -I../src $(OPENCV_CFLAGS) -o $@ test_framebus_connect_log.cpp \
+		../src/tracker/video.cpp \
+		../src/de_common/de_framebus/frame_bus_client.cpp \
+		../src/de_common/helpers/helpers.cpp \
+		-lpthread $(OPENCV_LIBS)
+
 test: $(TARGETS)
 	./test_lock_on
 	./test_capabilities
@@ -52,6 +59,7 @@ test: $(TARGETS)
 	./test_tracker_hold
 	./test_camera_orientation
 	./test_cam_id
+	./test_framebus_connect_log
 
 clean:
 	rm -f $(TARGETS)
