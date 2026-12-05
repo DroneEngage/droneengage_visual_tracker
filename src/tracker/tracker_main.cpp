@@ -752,8 +752,12 @@ void CTrackerMain::onTrack(const float &x, const float &y, const float &width,
 
   if (!should_skip_message) {
     // deltas stay centred (-0.5..0.5) for DE-Pilot; the tracked box rides along
-    // in the stack-wide convention: [x,y,w,h] normalized, top-left, 0..1
-    Json_de extra = Json_de::object({{"box", de::tracker::boxToWire(x, y, width, height)}});
+    // in the stack-wide convention: [x,y,w,h] normalized, top-left, 0..1.
+    // `o` stamps the camera_orientation index the deltas were corrected
+    // with - a 90/270 mount swaps the sensor axes, the receiver needs it
+    // to pick the FOV axis (MV-0057)
+    Json_de extra = Json_de::object({{"box", de::tracker::boxToWire(x, y, width, height)},
+                                     {"o", m_camera_orientation}});
     {
       std::lock_guard<std::mutex> lock(m_lock_mutex);
       if (m_lock.locked() && m_lock.trk() >= 0) extra["trk"] = m_lock.trk();
