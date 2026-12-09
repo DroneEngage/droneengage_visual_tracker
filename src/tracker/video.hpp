@@ -169,8 +169,9 @@ class CFrameBusChannelCapture
          * @brief Copy the newest ring slot into frame as BGR, waiting up
          *        to the internal timeout for a fresh seq. Reconnects
          *        when the manager closed the socket.
-         * @return false on timeout - the caller counts consecutive
-         *         failures like empty V4L2 reads.
+         * @return false on timeout. channelUnrouted() tells the caller
+         *         whether the cause is an unrouted channel instead of a
+         *         producer failure.
          */
         bool read (cv::Mat& frame);
 
@@ -183,6 +184,11 @@ class CFrameBusChannelCapture
 
         /// cam_id the channel serves now ("" while not connected)
         std::string servedCamId () const { return m_client.servedCamId(); }
+
+        bool channelUnrouted () const
+        {
+            return m_client.resultError() == channel_wire::kResultNoRoute;
+        }
 
     private:
 
@@ -238,6 +244,10 @@ class CFrameSourceBus : public CFrameSource
         std::string currentCamId () const override
         {
             return m_capture.servedCamId();
+        }
+        bool lastReadUnrouted () const override
+        {
+            return m_capture.channelUnrouted();
         }
         int frameWidth () const override { return m_frame_width; }
         int frameHeight () const override { return m_frame_height; }

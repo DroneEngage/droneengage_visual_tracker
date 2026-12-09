@@ -272,6 +272,14 @@ bool CTracker::frameSourceRouteChanged() {
 #endif
 }
 
+bool CTracker::frameSourceLastReadUnrouted() const {
+#ifdef DE_ANDROID
+  return false;
+#else
+  return m_frame_source ? m_frame_source->lastReadUnrouted() : false;
+#endif
+}
+
 std::string CTracker::frameSourceCamId() const {
 #ifdef DE_ANDROID
   // the Android producer bus handshake carries no cam_id
@@ -505,12 +513,26 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
   // DE-0279: a rect dragged while the feed is mid split/merge waits out
   // the same hold window before giving up - the gap is a transition,
   // not a dead camera.
-  const std::chrono::steady_clock::time_point first_frame_deadline =
+  std::chrono::steady_clock::time_point first_frame_deadline =
       std::chrono::steady_clock::now() +
       std::chrono::milliseconds(FIRST_FRAME_WAIT_MS);
+  bool unrouted_idle_logged = false;
   readFrame(frame);
-  while (frame.empty() && m_tracking_session == session &&
-         std::chrono::steady_clock::now() < first_frame_deadline) {
+  while (frame.empty() && m_tracking_session == session) {
+    const std::chrono::steady_clock::time_point now =
+        std::chrono::steady_clock::now();
+    if (frameSourceLastReadUnrouted()) {
+      first_frame_deadline =
+          now + std::chrono::milliseconds(FIRST_FRAME_WAIT_MS);
+      if (!unrouted_idle_logged) {
+        unrouted_idle_logged = true;
+        std::cout << _INFO_CONSOLE_BOLD_TEXT
+                  << "frame bus channel has no route - tracker idle"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+      }
+    }
+    if (now >= first_frame_deadline)
+      break;
     wait_time_nsec(0, 200000000);
     readFrame(frame);
   }
@@ -622,12 +644,27 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
 
   bool current_valid_track_status =
       false; // Initialize to false, assuming no track initially
+  bool unrouted_gap_open = false;
+  unrouted_idle_logged = false;
 
   // --- Main Tracking and Streaming Loop ---
   while (m_process && m_tracking_session == session) {
     auto start_time = std::chrono::high_resolution_clock::now();
 
     if (!readFrame(frame) || frame.empty()) {
+      if (frameSourceLastReadUnrouted()) {
+        unrouted_gap_open = true;
+        m_consecutive_read_failures = 0;
+        if (!unrouted_idle_logged) {
+          unrouted_idle_logged = true;
+          std::cout << _INFO_CONSOLE_BOLD_TEXT
+                    << "frame bus channel has no route - tracker idle"
+                    << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        }
+        wait_time_nsec(0, 200000000);
+        continue;
+      }
+      unrouted_idle_logged = false;
       if (m_consecutive_read_failures == 0) {
         m_feed_gap_since = std::chrono::steady_clock::now();
       }
@@ -728,8 +765,10 @@ void CTracker::track2RectInternal(const float x, const float y, const float w,
     // and, when the capture chain came back at a new frame size (a
     // different producer now feeds the bus), reseed the tracker on this
     // frame at the held box mapped into the new pixels (DE-0279).
-    if (m_consecutive_read_failures > 0) {
+    if (m_consecutive_read_failures > 0 || unrouted_gap_open) {
       m_consecutive_read_failures = 0;
+      unrouted_gap_open = false;
+      unrouted_idle_logged = false;
       if (m_is_tracking_active_initial && track_success) {
         m_reacquire_deadline =
             std::chrono::steady_clock::now() +

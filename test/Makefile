@@ -50,8 +50,10 @@ test_cam_id: test_cam_id.cpp ../src/tracker/framebus_channel.hpp ../src/tracker/
 test_overlay_target: test_overlay_target.cpp ../src/tracker/overlay_target_router.hpp
 	$(CXX) $(CXXFLAGS) -o $@ test_overlay_target.cpp
 
-test_framebus_connect_log: test_framebus_connect_log.cpp ../src/tracker/video.cpp ../src/tracker/video.hpp ../src/tracker/framebus_channel.hpp ../src/de_common/de_framebus/frame_bus_client.cpp ../src/de_common/helpers/helpers.cpp
+test_framebus_connect_log: test_framebus_connect_log.cpp ../src/tracker/tracker.cpp ../src/tracker/tracker.hpp ../src/tracker/frame_source_v4l2.cpp ../src/tracker/video.cpp ../src/tracker/video.hpp ../src/tracker/framebus_channel.hpp ../src/de_common/de_framebus/frame_bus_client.cpp ../src/de_common/helpers/helpers.cpp
 	$(CXX) $(CXXFLAGS) -I../src $(OPENCV_CFLAGS) -o $@ test_framebus_connect_log.cpp \
+		../src/tracker/tracker.cpp \
+		../src/tracker/frame_source_v4l2.cpp \
 		../src/tracker/video.cpp \
 		../src/de_common/de_framebus/frame_bus_client.cpp \
 		../src/de_common/helpers/helpers.cpp \

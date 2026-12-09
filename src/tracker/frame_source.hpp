@@ -16,7 +16,8 @@
  *     drawn from "track_targets" feed messages, no device to open.
  *
  * One fresh BGR frame per read(); a false return means an empty or
- * failed read and the caller counts consecutive failures.
+ * failed read. Channel sources distinguish an unrouted channel through
+ * lastReadUnrouted() so the caller does not count it as producer failure.
  */
 
 #include <string>
@@ -64,6 +65,8 @@ public:
      *        keep the default.
      */
     virtual bool consumeRouteChanged() { return false; }
+
+    virtual bool lastReadUnrouted() const { return false; }
 
     /**
      * @brief cam_id of the camera this source serves now (CA-0089), ""

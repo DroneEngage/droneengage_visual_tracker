@@ -61,6 +61,8 @@ namespace channel_wire
 
 inline constexpr uint32_t kMagicChannelRequest = 0x43424644;  // 'DFBC'
 inline constexpr uint32_t kProtoVersion        = 1;
+inline constexpr int32_t  kResultNoRoute       = -1;
+inline constexpr int32_t  kResultNoCamera      = -2;
 
 /** consumer -> manager, immediately after connect. All-zero profile
  *  fields ask for the camera's native (full-resolution) ring. */

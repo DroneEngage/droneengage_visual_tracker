@@ -165,7 +165,8 @@ protected:
   /**
    * One fresh BGR frame from the capture source: a V4L2 read on Linux,
    * the newest frame-bus slot on Android (AN-0204). false = empty read;
-   * the caller counts consecutive failures.
+   * frameSourceLastReadUnrouted() separates an unrouted channel from a
+   * producer failure.
    */
   bool readFrame(cv::Mat &frame);
 
@@ -176,6 +177,7 @@ protected:
    * producer bus always return false.
    */
   bool frameSourceRouteChanged();
+  bool frameSourceLastReadUnrouted() const;
 
 protected:
   /**
