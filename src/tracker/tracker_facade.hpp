@@ -6,8 +6,11 @@
 
 using Json_de = nlohmann::json;
 
+#include <mutex>
+
 #include "../de_common/de_databus/de_facade_base.hpp"
 #include "../de_common/de_databus/messages.hpp"
+#include "overlay_target_router.hpp"
 
 
 
@@ -57,16 +60,33 @@ namespace tracker
             void sendCameraOverlayRemoveText(const std::string& target_party_id) const;
             void sendCameraOverlayRemove(const std::string& target_party_id) const;
             void sendAIRecognitionAction(const Json_de& cmd) const;
+
+            /**
+             * CA-0124: reconcile the overlay target with the camera the
+             * tracker reads now. On a change this removes the tracker
+             * shapes from the previous camera once and forces the next
+             * rect/crosshair/text update to a full SET_SHAPE.
+             */
+            std::string syncOverlayTarget() const;
+
         protected:
 
-            /// stamps the resolved overlay target `t` (CA-0024); a "" target
-            /// leaves the message untouched = legacy draw-on-all-cameras
-            void applyOverlayTarget(Json_de& message) const;
+            /// stamps the resolved overlay target `t`; a "" target leaves
+            /// the message untouched = legacy draw-on-all-cameras
+            void applyOverlayTarget(Json_de& message, const std::string& overlay_target) const;
 
             /// stamps the frame source's cam_id `cam` (CA-0089); "" leaves
             /// the message untouched = the wire old receivers parse today
             void applySourceCamId(Json_de& message) const;
 
+        private:
+
+            std::string syncOverlayTargetLocked(const std::string& target_party_id) const;
+            void sendCameraOverlayRemoveAllToTarget(const std::string& target_party_id,
+                                                    const std::string& overlay_target) const;
+
+            mutable std::mutex m_overlay_mutex;
+            mutable de::tracker::COverlayTargetRouter m_overlay_target_router;
             mutable uint32_t m_overlay_send_count = 0;
             mutable uint32_t m_overlay_crosshair_send_count = 0;
             mutable uint32_t m_overlay_text_send_count = 0;

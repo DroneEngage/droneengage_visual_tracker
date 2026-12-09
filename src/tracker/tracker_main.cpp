@@ -11,6 +11,7 @@
 #include "../de_common/helpers/de_sim_gate.hpp"
 #include "../de_common/helpers/helpers.hpp"
 #include "../de_common/de_libs/overlay_target.hpp"
+#include "overlay_target_router.hpp"
 #include "tracker.hpp"
 #include "tracker_main.hpp"
 #include "tracker_capabilities.hpp"
@@ -568,6 +569,16 @@ std::string CTrackerMain::currentSourceCamId() const {
   return m_cam_id;
 }
 
+/**
+ * CA-0124: the CAMERA_OVERLAY_ACTION target `t` follows the camera that
+ * feeds the tracker now. The CA-0024 configured target is only the
+ * fallback for a source that cannot name a camera, so the legacy empty
+ * target stays unchanged when no cam_id exists.
+ */
+std::string CTrackerMain::getOverlayTarget() const {
+  return resolveRoutedOverlayTarget(currentSourceCamId(), m_overlay_target);
+}
+
 bool CTrackerMain::uninit() {
   // exit thread.
   if (m_exit_thread == true) {
@@ -826,6 +837,10 @@ void CTrackerMain::onCameraOverlayRemove() {
 void CTrackerMain::onTrackStatusChanged(const int &status) {
   m_tracker_status = status;
 
+  // CA-0124: a route change reports LOST and may be the last tracker
+  // callback for the old lock. Reconcile the overlay target here too so
+  // the old camera is cleaned even when no further box update follows.
+  m_tracker_facade.syncOverlayTarget();
   m_tracker_facade.sendTrackingTargetStatus(std::string(""), status);
   publishCapabilityState();
 

@@ -152,12 +152,10 @@ namespace tracker
             {
                 return m_ai_priority;
             }
-            // resolved at config load (CA-0024): the CAMERA_OVERLAY_ACTION
-            // target `t`; "" = legacy draw-on-all-cameras
-            inline const std::string& getOverlayTarget() const
-            {
-                return m_overlay_target;
-            }
+            // the CAMERA_OVERLAY_ACTION target `t` (CA-0124): the cam_id
+            // of the source camera when one exists, otherwise the CA-0024
+            // configured fallback; "" = legacy draw-on-all-cameras
+            std::string getOverlayTarget() const;
             // the wire `cam` on 1043/1044 (CA-0089); "" = field absent
             std::string currentSourceCamId() const;
         private:

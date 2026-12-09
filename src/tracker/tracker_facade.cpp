@@ -11,12 +11,53 @@ static constexpr uint32_t TRACKER_OVERLAY_SHAPE_ID = 9001;
 static constexpr uint32_t TRACKER_OVERLAY_CROSSHAIR_ID = 9002;
 static constexpr uint32_t TRACKER_OVERLAY_TEXT_ID = 9004;
 
-void CTracker_Facade::applyOverlayTarget(Json_de &message) const {
-  const std::string &overlay_target =
-      de::tracker::CTrackerMain::getInstance().getOverlayTarget();
+void CTracker_Facade::applyOverlayTarget(
+    Json_de &message, const std::string &overlay_target) const {
   if (!overlay_target.empty()) {
     message["t"] = overlay_target;
   }
+}
+
+void CTracker_Facade::sendCameraOverlayRemoveAllToTarget(
+    const std::string &target_party_id,
+    const std::string &overlay_target) const {
+  Json_de message = {
+      {"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE},
+      {"i", {TRACKER_OVERLAY_SHAPE_ID, TRACKER_OVERLAY_CROSSHAIR_ID,
+             TRACKER_OVERLAY_TEXT_ID}}};
+  applyOverlayTarget(message, overlay_target);
+
+  m_module.sendJMSG(target_party_id, message,
+                    TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
+}
+
+std::string CTracker_Facade::syncOverlayTargetLocked(
+    const std::string &target_party_id) const {
+  const std::string overlay_target =
+      de::tracker::CTrackerMain::getInstance().getOverlayTarget();
+  const de::tracker::OverlayTargetTransition transition =
+      m_overlay_target_router.update(overlay_target);
+  if (!transition.changed) {
+    return transition.target;
+  }
+
+  // A MOVE_SHAPE never creates the shape on the new camera, and a slim
+  // update would leave de_camera without the style after the move.
+  m_overlay_send_count = 0;
+  m_overlay_crosshair_send_count = 0;
+  m_overlay_text_send_count = 0;
+
+  // The model on de_camera is persistent. Remove the tracker-owned ids
+  // from the camera that fed the tracker before this route; otherwise
+  // the old rectangle would stay visible there forever.
+  sendCameraOverlayRemoveAllToTarget(target_party_id,
+                                     transition.previous_target);
+  return transition.target;
+}
+
+std::string CTracker_Facade::syncOverlayTarget() const {
+  std::lock_guard<std::mutex> lock(m_overlay_mutex);
+  return syncOverlayTargetLocked(std::string(""));
 }
 
 void CTracker_Facade::applySourceCamId(Json_de &message) const {
@@ -104,6 +145,8 @@ void CTracker_Facade::sendCameraOverlayRect(
     const float &w, const float &h) const {
   static constexpr uint32_t OVERLAY_FULL_RESEND_INTERVAL = 150;
 
+  std::lock_guard<std::mutex> overlay_lock(m_overlay_mutex);
+  const std::string overlay_target = syncOverlayTargetLocked(target_party_id);
   const bool send_full =
       (m_overlay_send_count % OVERLAY_FULL_RESEND_INTERVAL) == 0;
   ++m_overlay_send_count;
@@ -131,7 +174,7 @@ void CTracker_Facade::sendCameraOverlayRect(
                {"y2", y + h}};
   }
 
-  applyOverlayTarget(message);
+  applyOverlayTarget(message, overlay_target);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
@@ -159,6 +202,8 @@ void CTracker_Facade::sendCameraOverlayCrosshair(
     const float &arm) const {
   static constexpr uint32_t OVERLAY_FULL_RESEND_INTERVAL = 150;
 
+  std::lock_guard<std::mutex> overlay_lock(m_overlay_mutex);
+  const std::string overlay_target = syncOverlayTargetLocked(target_party_id);
   if ((m_overlay_crosshair_send_count % OVERLAY_FULL_RESEND_INTERVAL) != 0) {
     ++m_overlay_crosshair_send_count;
     return;
@@ -175,7 +220,7 @@ void CTracker_Facade::sendCameraOverlayCrosshair(
       {"color", {0, 255, 0, 255}}};
 
   Json_de message = {{"a", CAMERA_OVERLAY_ACTION_SET_SHAPE}, {"s", shape}};
-  applyOverlayTarget(message);
+  applyOverlayTarget(message, overlay_target);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
@@ -197,6 +242,8 @@ void CTracker_Facade::sendCameraOverlayText(
     const float &text_height, const std::string &text) const {
   static constexpr uint32_t OVERLAY_FULL_RESEND_INTERVAL = 150;
 
+  std::lock_guard<std::mutex> overlay_lock(m_overlay_mutex);
+  const std::string overlay_target = syncOverlayTargetLocked(target_party_id);
   if ((m_overlay_text_send_count % OVERLAY_FULL_RESEND_INTERVAL) != 0) {
     ++m_overlay_text_send_count;
     return;
@@ -213,7 +260,7 @@ void CTracker_Facade::sendCameraOverlayText(
       {"color", {200, 0, 0, 255}}};
 
   Json_de message = {{"a", CAMERA_OVERLAY_ACTION_SET_SHAPE}, {"s", shape}};
-  applyOverlayTarget(message);
+  applyOverlayTarget(message, overlay_target);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
@@ -227,11 +274,13 @@ void CTracker_Facade::sendCameraOverlayText(
 
 void CTracker_Facade::sendCameraOverlayRemoveRect(
     const std::string &target_party_id) const {
+  std::lock_guard<std::mutex> overlay_lock(m_overlay_mutex);
+  const std::string overlay_target = syncOverlayTargetLocked(target_party_id);
   m_overlay_send_count = 0;
 
   Json_de message = {{"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE},
                      {"i", TRACKER_OVERLAY_SHAPE_ID}};
-  applyOverlayTarget(message);
+  applyOverlayTarget(message, overlay_target);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
@@ -245,11 +294,13 @@ void CTracker_Facade::sendCameraOverlayRemoveRect(
 
 void CTracker_Facade::sendCameraOverlayRemoveText(
     const std::string &target_party_id) const {
+  std::lock_guard<std::mutex> overlay_lock(m_overlay_mutex);
+  const std::string overlay_target = syncOverlayTargetLocked(target_party_id);
   m_overlay_text_send_count = 0;
 
   Json_de message = {{"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE},
                      {"i", TRACKER_OVERLAY_TEXT_ID}};
-  applyOverlayTarget(message);
+  applyOverlayTarget(message, overlay_target);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);
@@ -263,6 +314,8 @@ void CTracker_Facade::sendCameraOverlayRemoveText(
 
 void CTracker_Facade::sendCameraOverlayRemove(
     const std::string &target_party_id) const {
+  std::lock_guard<std::mutex> overlay_lock(m_overlay_mutex);
+  const std::string overlay_target = syncOverlayTargetLocked(target_party_id);
   m_overlay_send_count = 0;
   m_overlay_crosshair_send_count = 0;
   m_overlay_text_send_count = 0;
@@ -271,7 +324,7 @@ void CTracker_Facade::sendCameraOverlayRemove(
       {"a", CAMERA_OVERLAY_ACTION_REMOVE_SHAPE},
       {"i", {TRACKER_OVERLAY_SHAPE_ID, TRACKER_OVERLAY_CROSSHAIR_ID,
              TRACKER_OVERLAY_TEXT_ID}}};
-  applyOverlayTarget(message);
+  applyOverlayTarget(message, overlay_target);
 
   m_module.sendJMSG(target_party_id, message,
                     TYPE_AndruavMessage_CAMERA_OVERLAY_ACTION, true);

@@ -40,14 +40,14 @@
                         "type": "text",
                         "defaultvalue": "",
                         "optional": true,
-                        "desc": "module-layer camera id; overlay target t resolves to it before device names"
+                        "desc": "module-layer camera id; while present it is the overlay target t"
                     },
                     "overlay_target": {
                         "order":8,
                         "type": "text",
                         "defaultvalue": "",
                         "optional": true,
-                        "desc": "explicit CAMERA_OVERLAY_ACTION t override; empty = auto (cam_id, then device names)"
+                        "desc": "legacy CAMERA_OVERLAY_ACTION t fallback when no cam_id exists; empty = device names, then all cameras"
                     },
                     "desired_input_width": {
                         "order":5,

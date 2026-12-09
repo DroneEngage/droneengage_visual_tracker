@@ -43,8 +43,8 @@
         //"source_video_device_name"          : "DE-CAM2",
         //"output_video_device"             : "/dev/video3",
         //"output_video_device_name"          : "DE-TRK"
-        //"cam_id"                          : "cam0",       // module-layer camera id; stamped as overlay target t ahead of device names
-        //"overlay_target"                  : "cam0",       // explicit CAMERA_OVERLAY_ACTION t override; wins over cam_id/device fields
+        //"cam_id"                          : "cam0",       // module-layer camera id; while present it is the overlay target t
+        //"overlay_target"                  : "cam0",       // legacy CAMERA_OVERLAY_ACTION t fallback when no cam_id exists
         //"desired_input_width"               : 1280,
         //"desired_input_height"              : 720
     },
