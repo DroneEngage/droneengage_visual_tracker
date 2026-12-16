@@ -16,7 +16,7 @@
 #include "./de_common/de_databus/udpClient.hpp"
 #include "./de_common/de_databus/de_module.hpp"
 #include "./de_common/de_databus/de_facade_base.hpp"
-#include "./de_common/helpers/de_sim_gate.hpp"
+#include "./de_common/de_platform/de_sim_gate.hpp"
 #include "tracker/tracker_main.hpp"
 #include "tracker/tracker_andruav_message_parser.hpp"
 
@@ -50,12 +50,6 @@ de::tracker::CTrackerAndruavMessageParser& cTrackerAndruavMessageParser = de::tr
 de::CConfigFile& cConfigFile = de::CConfigFile::getInstance();
 de::CLocalConfigFile& cLocalConfigFile = de::CLocalConfigFile::getInstance();
 
-
-/**
- * @brief true when exit status.
- * 
- */
-bool m_exit = false;
 
 /**
  * @brief hardware serial number
@@ -343,7 +337,7 @@ extern "C" __attribute__((visibility("default"))) int de_module_main(int argc, c
     // A repeated START reuses the loaded library (no dlclose in
     // libde_host), so clear a request left over from the previous run or
     // this invocation would exit immediately.
-    de::shutdown::g_requested = 0;
+    resetModuleRunState();
     return moduleMain(argc, argv);
 }
 #else

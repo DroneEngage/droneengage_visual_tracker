@@ -8,7 +8,7 @@
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
 #include "../de_common/helpers/colors.hpp"
-#include "../de_common/helpers/de_sim_gate.hpp"
+#include "../de_common/de_platform/de_sim_gate.hpp"
 #include "../de_common/helpers/helpers.hpp"
 #include "../de_common/de_libs/overlay_target.hpp"
 #include "overlay_target_router.hpp"

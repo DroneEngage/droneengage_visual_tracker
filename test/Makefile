@@ -2,7 +2,7 @@ CXX = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -g
 OPENCV_CFLAGS := $(shell pkg-config --cflags opencv4 2>/dev/null || echo -I/usr/include/opencv4)
 OPENCV_LIBS := $(shell pkg-config --libs opencv4 2>/dev/null || echo -lopencv_tracking -lopencv_video -lopencv_imgproc -lopencv_core)
-TARGETS = test_lock_on test_capabilities test_tracker_sim test_tracker_hold test_camera_orientation test_cam_id test_framebus_connect_log test_overlay_target
+TARGETS = test_lock_on test_capabilities test_tracker_sim test_tracker_hold test_camera_orientation test_cam_id test_framebus_connect_log test_overlay_target test_module_run_state
 
 .PHONY: all clean test
 
@@ -40,6 +40,9 @@ test_tracker_hold: test_tracker_hold.cpp ../src/tracker/tracker.cpp ../src/track
 test_camera_orientation: test_camera_orientation.cpp ../src/tracker/camera_orientation.hpp
 	$(CXX) $(CXXFLAGS) -o $@ test_camera_orientation.cpp
 
+test_module_run_state: test_module_run_state.cpp ../src/defines.hpp
+	$(CXX) $(CXXFLAGS) -I../src -o $@ test_module_run_state.cpp
+
 # CA-0089: the channel reply's cam_id, the route-change swap, and the
 # nameless-source default the `cam` wire field is built on.
 test_cam_id: test_cam_id.cpp ../src/tracker/framebus_channel.hpp ../src/tracker/frame_source.hpp
@@ -68,6 +71,7 @@ test: $(TARGETS)
 	./test_cam_id
 	./test_framebus_connect_log
 	./test_overlay_target
+	./test_module_run_state
 
 clean:
 	rm -f $(TARGETS)
