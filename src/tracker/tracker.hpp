@@ -161,6 +161,7 @@ protected:
                           unsigned int &width, unsigned int &height);
   bool initTargetVirtualVideoDevice(const std::string &output_video_device);
   void destroyVirtualVideoDevice();
+  bool endTrackingSession();
   void clearCameraOverlayShape();
   /**
    * One fresh BGR frame from the capture source: a V4L2 read on Linux,

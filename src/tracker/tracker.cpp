@@ -356,17 +356,7 @@ void CTracker::clearCameraOverlayShape() {
   }
 }
 
-void CTracker::pause() {
-  m_is_tracking_active_initial = false;
-  clearCameraOverlayShape();
-
-  if (m_callback_tracker != nullptr) {
-    m_callback_tracker->onTrackStatusChanged(
-        TrackingTarget_STATUS_TRACKING_STOPPED);
-  }
-}
-
-void CTracker::stop() {
+bool CTracker::endTrackingSession() {
   // m_process only becomes true inside track2Rect after the first frame is
   // read, so gating on it alone lets a session still in its pre-start window
   // keep a live joinable thread - which then gets move-assigned over by the
@@ -382,7 +372,23 @@ void CTracker::stop() {
 
     if (m_framesThread.joinable())
       m_framesThread.join();
+    m_is_tracking_active_initial = false;
   }
+  return had_session;
+}
+
+void CTracker::pause() {
+  endTrackingSession();
+  clearCameraOverlayShape();
+
+  if (m_callback_tracker != nullptr) {
+    m_callback_tracker->onTrackStatusChanged(
+        TrackingTarget_STATUS_TRACKING_STOPPED);
+  }
+}
+
+void CTracker::stop() {
+  const bool had_session = endTrackingSession();
 
   if (had_session && m_callback_tracker != nullptr) {
     m_callback_tracker->onTrackStatusChanged(
