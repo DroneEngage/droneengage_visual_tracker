@@ -16,3 +16,4 @@ test/test_tracker_hold
 test/test_camera_orientation
 test/test_cam_id
 test/test_framebus_connect_log
+test/test_overlay_target
