@@ -345,6 +345,141 @@ bool test_chip_priority_local_value_wins_config_default ()
 }
 
 
+
+bool test_manual_rect_inside_ai_box_locks_relative_part ()
+{
+    std::cout << "Testing: a manual rect inside an AI box locks that track and stores the relative rect..." << std::endl;
+
+    CLockOn lock;
+    LockBox seed;
+    const Observation cat = ob(7, "cat", 0.40, 0.30, 0.20, 0.40);
+    const de::tracker::LockBox manual {0.45, 0.35, 0.05, 0.10};
+
+    ASSERT_TRUE(lock.lockManualRect(fr({ cat }), manual));
+    ASSERT_TRUE(lock.locked());
+    ASSERT_TRUE(lock.trk() == 7);
+    ASSERT_TRUE(lock.describe() == "trk:7");
+    ASSERT_TRUE(lock.hasManualRelative());
+    ASSERT_NEAR(lock.manualRelative().x, 0.25);
+    ASSERT_NEAR(lock.manualRelative().y, 0.125);
+    ASSERT_NEAR(lock.manualRelative().w, 0.25);
+    ASSERT_NEAR(lock.manualRelative().h, 0.25);
+
+    // the operator's rect is already the tracker seed: the same observation
+    // does not restart the tracker on the whole cat
+    ASSERT_FALSE(lock.onObservations(fr({ cat }), tracking(), seed));
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
+bool test_manual_relative_reseed_follows_moved_resized_ai_box ()
+{
+    std::cout << "Testing: recovery maps the stored relative rect into the moved and resized AI box..." << std::endl;
+
+    CLockOn lock;
+    LockBox seed;
+    const de::tracker::LockBox manual {0.45, 0.35, 0.05, 0.10};
+    ASSERT_TRUE(lock.lockManualRect(fr({ ob(7, "cat", 0.40, 0.30, 0.20, 0.40) }), manual));
+
+    // trk 7 is lost, then the same id returns somewhere else and larger
+    ASSERT_FALSE(lock.onObservations(fr({ ob(8, "cat", 0.10, 0.10, 0.20, 0.20) }), tracking(), seed));
+    ASSERT_TRUE(lock.onObservations(fr({ ob(7, "cat", 0.50, 0.20, 0.30, 0.50) }), tracking(), seed));
+
+    ASSERT_NEAR(seed.x, 0.575);
+    ASSERT_NEAR(seed.y, 0.2625);
+    ASSERT_NEAR(seed.w, 0.075);
+    ASSERT_NEAR(seed.h, 0.125);
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
+bool test_manual_relative_rect_corrects_drift_from_the_part ()
+{
+    std::cout << "Testing: drift correction measures the selected part, not the whole AI box..." << std::endl;
+
+    LockConfig c;
+    c.reseed_cooldown_frames = 1;
+    c.drift_correction = true;
+    c.drift_distance = 0.05;
+
+    CLockOn lock;
+    lock.setConfig(c);
+    LockBox seed;
+    const Observation cat = ob(7, "cat", 0.40, 0.30, 0.20, 0.40);
+    const de::tracker::LockBox manual {0.45, 0.35, 0.05, 0.10};
+    ASSERT_TRUE(lock.lockManualRect(fr({ cat }), manual));
+
+    // This centre is exactly the whole-box centre, but away from the nose rect.
+    PixelTrackerState center = tracking();
+    center.has_center = true;
+    center.cx = 0.50;
+    center.cy = 0.50;
+
+    ASSERT_TRUE(lock.onObservations(fr({ cat }), center, seed));
+    ASSERT_NEAR(seed.x, manual.x);
+    ASSERT_NEAR(seed.y, manual.y);
+    ASSERT_NEAR(seed.w, manual.w);
+    ASSERT_NEAR(seed.h, manual.h);
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
+bool test_manual_rect_outside_ai_boxes_makes_no_lock ()
+{
+    std::cout << "Testing: a manual rect outside every AI box makes no AI lock..." << std::endl;
+
+    CLockOn lock;
+    lock.lockTrk(9);
+    const de::tracker::LockBox manual {0.70, 0.70, 0.10, 0.10};
+
+    ASSERT_FALSE(lock.lockManualRect(fr({ ob(7, "cat", 0.40, 0.30, 0.20, 0.40) }), manual));
+    ASSERT_FALSE(lock.locked());
+    ASSERT_FALSE(lock.hasManualRelative());
+
+    // partial overlap is not "inside"
+    const de::tracker::LockBox overlapping {0.55, 0.35, 0.10, 0.10};
+    ASSERT_FALSE(lock.lockManualRect(fr({ ob(7, "cat", 0.40, 0.30, 0.20, 0.40) }), overlapping));
+    ASSERT_FALSE(lock.locked());
+
+    // an observation without a stable track id cannot be locked
+    Observation unconfirmed;
+    unconfirmed.cls = "cat"; unconfirmed.conf = 0.9;
+    unconfirmed.x = 0.40; unconfirmed.y = 0.30; unconfirmed.w = 0.20; unconfirmed.h = 0.40;
+    const de::tracker::LockBox inside {0.45, 0.35, 0.05, 0.10};
+    ASSERT_FALSE(lock.lockManualRect(fr({ unconfirmed }), inside));
+    ASSERT_FALSE(lock.locked());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
+bool test_chip_off_manual_rect_never_locks ()
+{
+    std::cout << "Testing: CHIP OFF means a manual rect never makes an AI lock..." << std::endl;
+
+    LockConfig c;
+    c.ai_enabled = false;
+    CLockOn lock;
+    lock.setConfig(c);
+    lock.lockClass("");
+
+    const de::tracker::LockBox manual {0.45, 0.35, 0.05, 0.10};
+    ASSERT_FALSE(lock.lockManualRect(fr({ ob(7, "cat", 0.40, 0.30, 0.20, 0.40) }), manual));
+    ASSERT_FALSE(lock.locked());
+    ASSERT_FALSE(lock.hasManualRelative());
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
 bool test_output_box_is_top_left_0_1 ()
 {
     std::cout << "Testing: tracker output box uses TOP-LEFT [0..1]..." << std::endl;
@@ -388,6 +523,11 @@ int main ()
     ok &= test_chip_off_disables_ai_locking();
     ok &= test_chip_on_locks_recovers_and_corrects_drift();
     ok &= test_chip_priority_local_value_wins_config_default();
+    ok &= test_manual_rect_inside_ai_box_locks_relative_part();
+    ok &= test_manual_relative_reseed_follows_moved_resized_ai_box();
+    ok &= test_manual_relative_rect_corrects_drift_from_the_part();
+    ok &= test_manual_rect_outside_ai_boxes_makes_no_lock();
+    ok &= test_chip_off_manual_rect_never_locks();
     ok &= test_output_box_is_top_left_0_1();
 
     if (ok)

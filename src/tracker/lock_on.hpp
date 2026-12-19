@@ -40,6 +40,12 @@ struct LockBox
     double x = 0, y = 0, w = 0, h = 0;
 };
 
+// position and size as fractions of a containing AI box
+struct RelativeLockBox
+{
+    double x = 0, y = 0, w = 0, h = 0;
+};
+
 struct LockConfig
 {
     int    class_reacquire_frames = 15;   // absent frames before a class lock takes another track
@@ -73,6 +79,47 @@ inline nlohmann::json boxToWire (double x, double y, double w, double h)
 }
 
 
+inline double clampUnit (const double value)
+{
+    return value < 0.0 ? 0.0 : (value > 1.0 ? 1.0 : value);
+}
+
+inline bool boxInsideBox (const LockBox& outer_box, const LockBox& inner_box)
+{
+    const double eps = 1e-9;
+    if (outer_box.w <= 0.0 || outer_box.h <= 0.0) return false;
+    if (inner_box.w <= 0.0 || inner_box.h <= 0.0) return false;
+
+    return inner_box.x + eps >= outer_box.x
+        && inner_box.y + eps >= outer_box.y
+        && inner_box.x + inner_box.w <= outer_box.x + outer_box.w + eps
+        && inner_box.y + inner_box.h <= outer_box.y + outer_box.h + eps;
+}
+
+inline bool boxToRelative (const LockBox& outer_box, const LockBox& inner_box, RelativeLockBox& relative_box)
+{
+    if (!boxInsideBox(outer_box, inner_box)) return false;
+
+    relative_box.x = clampUnit((inner_box.x - outer_box.x) / outer_box.w);
+    relative_box.y = clampUnit((inner_box.y - outer_box.y) / outer_box.h);
+    relative_box.w = clampUnit(inner_box.w / outer_box.w);
+    relative_box.h = clampUnit(inner_box.h / outer_box.h);
+    if (relative_box.x + relative_box.w > 1.0) relative_box.w = 1.0 - relative_box.x;
+    if (relative_box.y + relative_box.h > 1.0) relative_box.h = 1.0 - relative_box.y;
+    return true;
+}
+
+inline LockBox boxFromRelative (const RelativeLockBox& relative_box, const LockBox& outer_box)
+{
+    LockBox box;
+    box.x = outer_box.x + relative_box.x * outer_box.w;
+    box.y = outer_box.y + relative_box.y * outer_box.h;
+    box.w = relative_box.w * outer_box.w;
+    box.h = relative_box.h * outer_box.h;
+    return box;
+}
+
+
 class CLockOn
 {
 public:
@@ -86,6 +133,7 @@ public:
         m_trk = trk;
         m_class.clear();
         resetTarget();
+        clearManualRelative();
     }
 
     void lockClass (const std::string& cls)
@@ -94,6 +142,7 @@ public:
         m_trk = -1;
         m_class = cls;
         resetTarget();
+        clearManualRelative();
     }
 
     void unlock ()
@@ -102,12 +151,15 @@ public:
         m_trk = -1;
         m_class.clear();
         resetTarget();
+        clearManualRelative();
     }
 
     bool locked () const { return m_mode != Mode::NONE; }
     Mode mode () const { return m_mode; }
     int64_t trk () const { return m_trk; }
     const std::string& cls () const { return m_class; }
+    bool hasManualRelative () const { return m_has_manual_relative; }
+    const RelativeLockBox& manualRelative () const { return m_manual_relative; }
 
     // "none" | "trk:7" | "class:person" | "class:*" (any)
     std::string describe () const
@@ -118,6 +170,54 @@ public:
         case Mode::CLASS: return m_trk >= 0 ? "trk:" + std::to_string(m_trk) : "class:" + (m_class.empty() ? std::string("*") : m_class);
         default:          return "none";
         }
+    }
+
+    /**
+     * A manual rect fully inside a confirmed observation keeps that track
+     * locked and stores the rect as fractions of the observation box. The
+     * smallest containing box wins when boxes overlap. No containing box -
+     * or CHIP off - keeps the old manual-rect behaviour: no AI lock.
+     */
+    bool lockManualRect (const de::ai::ObservationFrame& frame, const LockBox& manual_rect)
+    {
+        if (!m_config.ai_enabled)
+        {
+            unlock();
+            return false;
+        }
+
+        const de::ai::Observation* container = nullptr;
+        RelativeLockBox container_relative;
+        double container_area = 0.0;
+
+        for (const de::ai::Observation& o : frame.obs)
+        {
+            if (!o.has_trk) continue;
+
+            const LockBox ai_box {o.x, o.y, o.w, o.h};
+            RelativeLockBox relative_box;
+            if (!boxToRelative(ai_box, manual_rect, relative_box)) continue;
+
+            const double area = o.w * o.h;
+            if (container == nullptr || area < container_area)
+            {
+                container = &o;
+                container_relative = relative_box;
+                container_area = area;
+            }
+        }
+
+        if (container == nullptr)
+        {
+            unlock();
+            return false;
+        }
+
+        lockTrk(container->trk);
+        m_manual_relative = container_relative;
+        m_has_manual_relative = true;
+        m_seeded = true;   // the manual rect is already the pixel tracker's seed
+        return true;
     }
 
     bool onObservations (const de::ai::ObservationFrame& frame, const PixelTrackerState& tracker, LockBox& seed)
@@ -164,6 +264,8 @@ public:
 
         m_absent_frames = 0;
 
+        const LockBox target_seed = seedBoxForObservation(*target);
+
         bool need = false;
         if (!m_seeded) need = true;
         else if (m_was_absent) need = true;
@@ -171,14 +273,14 @@ public:
         else if (tracker.tracking && m_config.drift_correction && tracker.has_center
                  && m_frames_since_seed >= m_config.reseed_cooldown_frames)
         {
-            const double dx = (target->x + target->w * 0.5) - tracker.cx;
-            const double dy = (target->y + target->h * 0.5) - tracker.cy;
+            const double dx = (target_seed.x + target_seed.w * 0.5) - tracker.cx;
+            const double dy = (target_seed.y + target_seed.h * 0.5) - tracker.cy;
             if (std::sqrt(dx * dx + dy * dy) > std::sqrt(2.0) * m_config.drift_distance) need = true;
         }
 
         if (!need) return false;
 
-        seed.x = target->x; seed.y = target->y; seed.w = target->w; seed.h = target->h;
+        seed = target_seed;
         m_seeded = true;
         m_was_absent = false;
         m_frames_since_seed = 0;
@@ -194,6 +296,19 @@ private:
         m_frames_since_seed = 0;
     }
 
+    void clearManualRelative ()
+    {
+        m_has_manual_relative = false;
+        m_manual_relative = RelativeLockBox();
+    }
+
+    LockBox seedBoxForObservation (const de::ai::Observation& observation) const
+    {
+        const LockBox ai_box {observation.x, observation.y, observation.w, observation.h};
+        if (!m_has_manual_relative) return ai_box;
+        return boxFromRelative(m_manual_relative, ai_box);
+    }
+
     LockConfig  m_config;
     Mode        m_mode = Mode::NONE;
     int64_t     m_trk = -1;
@@ -202,6 +317,8 @@ private:
     bool        m_was_absent = false;
     int         m_absent_frames = 0;
     int         m_frames_since_seed = 0;
+    bool        m_has_manual_relative = false;
+    RelativeLockBox m_manual_relative;
 };
 
 constexpr const char* TRACKER_LOCAL_AI_PRIORITY = "ai_priority";

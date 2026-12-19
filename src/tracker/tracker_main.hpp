@@ -181,6 +181,8 @@ namespace tracker
             // lock-on target selection (obs carry stable, already confirmed track ids)
             std::mutex m_lock_mutex;
             de::tracker::CLockOn m_lock;
+            de::ai::ObservationFrame m_last_observation_frame;
+            bool m_has_observation_frame = false;
             int m_lock_class_reacquire_frames = 15;
             int m_lock_reseed_cooldown_frames = 10;
 

@@ -620,13 +620,31 @@ void CTrackerMain::startTrackingRect(const float x, const float y,
   if (m_tracker_status == TrackingTarget_STATUS_TRACKING_STOPPED)
     return;
 
-  // an explicit region overrides any lock-on
-  unlock();
+  // an explicit region overrides any lock-on unless it falls inside a
+  // confirmed observation; then that observation keeps the AI lock and the
+  // rect becomes a relative part of it (GL-0500)
+  std::string lock_before, lock_after;
+  {
+    std::lock_guard<std::mutex> lock(m_lock_mutex);
+    lock_before = m_lock.describe();
+    m_lock.setConfig(currentLockConfig());
+    if (m_has_observation_frame)
+    {
+      const de::tracker::LockBox manual_rect {x, y, w, h};
+      m_lock.lockManualRect(m_last_observation_frame, manual_rect);
+    }
+    else
+    {
+      m_lock.unlock();
+    }
+    lock_after = m_lock.describe();
+  }
 
   m_tracker.get()->stop();
   m_tracker.get()->trackRect(x, y, w, h, false);  // Manual
 
   m_tracker_facade.sendTrackingTargetStatus(std::string(""), m_tracker_status);
+  if (lock_before != lock_after) publishCapabilityState();
 }
 
 /**
@@ -969,6 +987,12 @@ de::tracker::LockConfig CTrackerMain::currentLockConfig() const {
  * tracker from its box.
  */
 void CTrackerMain::onObservations(const de::ai::ObservationFrame &frame) {
+  {
+    std::lock_guard<std::mutex> lock(m_lock_mutex);
+    m_last_observation_frame = frame;
+    m_has_observation_frame = true;
+  }
+
   if (m_tracker_status == TrackingTarget_STATUS_TRACKING_STOPPED)
     return;
 
