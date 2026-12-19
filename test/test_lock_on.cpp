@@ -256,6 +256,95 @@ bool test_drift_correction ()
 }
 
 
+bool test_chip_off_disables_ai_locking ()
+{
+    std::cout << "Testing: CHIP OFF makes no AI lock and no reseed..." << std::endl;
+
+    CLockOn lock;
+    LockBox seed;
+    de::tracker::armTrackingLock(lock, false);
+    ASSERT_FALSE(lock.locked());
+    ASSERT_FALSE(lock.onObservations(fr({ ob(7, "person", 0.4, 0.3) }), idle(), seed));
+
+    CLockOn held;
+    held.lockTrk(7);
+    ASSERT_TRUE(held.onObservations(fr({ ob(7, "person", 0.4, 0.3) }), idle(), seed));
+
+    LockConfig off;
+    off.ai_enabled = false;
+    off.reseed_cooldown_frames = 1;
+    held.setConfig(off);
+    for (int i = 0; i < 10; ++i)
+    {
+        ASSERT_FALSE(held.onObservations(fr({ ob(7, "person", 0.41, 0.3) }), idle(), seed));
+    }
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
+bool test_chip_on_locks_recovers_and_corrects_drift ()
+{
+    std::cout << "Testing: CHIP ON locks, recovers and corrects drift..." << std::endl;
+
+    LockConfig c;
+    c.ai_enabled = true;
+    c.reseed_cooldown_frames = 2;
+    c.drift_correction = true;
+    c.drift_distance = 0.2;
+
+    CLockOn lock;
+    lock.setConfig(c);
+    LockBox seed;
+    de::tracker::armTrackingLock(lock, true);
+    ASSERT_TRUE(lock.locked());
+    ASSERT_TRUE(lock.describe() == "class:*");
+
+    ASSERT_TRUE(lock.onObservations(fr({ ob(6, "dog", 0.6, 0.6), ob(5, "car", 0.4, 0.4, 0.1, 0.1) }), idle(), seed));
+    ASSERT_TRUE(lock.trk() == 5);
+    ASSERT_NEAR(seed.x, 0.4); ASSERT_NEAR(seed.y, 0.4);
+
+    ASSERT_FALSE(lock.onObservations(fr({ ob(8, "car", 0.7, 0.7) }), tracking(), seed));
+    ASSERT_TRUE(lock.onObservations(fr({ ob(5, "car", 0.5, 0.4, 0.1, 0.1) }), tracking(), seed));
+    ASSERT_NEAR(seed.x, 0.5);
+
+    PixelTrackerState far_t = tracking();
+    far_t.has_center = true;
+    far_t.cx = 0.10;
+    far_t.cy = 0.90;
+    ASSERT_FALSE(lock.onObservations(fr({ ob(5, "car", 0.5, 0.4, 0.1, 0.1) }), far_t, seed));
+    ASSERT_TRUE(lock.onObservations(fr({ ob(5, "car", 0.5, 0.4, 0.1, 0.1) }), far_t, seed));
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
+bool test_chip_priority_local_value_wins_config_default ()
+{
+    std::cout << "Testing: the saved CHIP value wins the config default after a restart..." << std::endl;
+
+    nlohmann::json local = nlohmann::json::object();
+    ASSERT_TRUE(de::tracker::aiPriorityFromLocal(local, true));
+    ASSERT_FALSE(de::tracker::aiPriorityFromLocal(local, false));
+
+    local[de::tracker::TRACKER_LOCAL_AI_PRIORITY] = de::tracker::aiPriorityToLocalValue(true);
+    ASSERT_TRUE(de::tracker::aiPriorityFromLocal(local, false));
+    local[de::tracker::TRACKER_LOCAL_AI_PRIORITY] = de::tracker::aiPriorityToLocalValue(false);
+    ASSERT_FALSE(de::tracker::aiPriorityFromLocal(local, true));
+
+    const nlohmann::json reloaded = nlohmann::json::parse(local.dump());
+    ASSERT_FALSE(de::tracker::aiPriorityFromLocal(reloaded, true));
+
+    local[de::tracker::TRACKER_LOCAL_AI_PRIORITY] = true;
+    ASSERT_TRUE(de::tracker::aiPriorityFromLocal(local, false));
+
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
 bool test_output_box_is_top_left_0_1 ()
 {
     std::cout << "Testing: tracker output box uses TOP-LEFT [0..1]..." << std::endl;
@@ -296,6 +385,9 @@ int main ()
     ok &= test_class_lock_reacquires_after_long_absence();
     ok &= test_unlock_and_relock();
     ok &= test_drift_correction();
+    ok &= test_chip_off_disables_ai_locking();
+    ok &= test_chip_on_locks_recovers_and_corrects_drift();
+    ok &= test_chip_priority_local_value_wins_config_default();
     ok &= test_output_box_is_top_left_0_1();
 
     if (ok)

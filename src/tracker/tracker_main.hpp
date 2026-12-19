@@ -142,12 +142,7 @@ namespace tracker
             {
                 return m_tracking_camera_direction;
             }
-            inline void  setAiPriority(const bool priority)
-            {
-                m_ai_priority = priority;
-                m_tracker_facade.sendTrackingTargetStatus(std::string(""), m_tracker_status);
-
-            }
+            void setAiPriority(const bool priority);
             inline bool getAiPriority() const
             {
                 return m_ai_priority;

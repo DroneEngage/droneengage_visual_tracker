@@ -42,6 +42,8 @@ int main ()
         ASSERT_TRUE(advert["actions"].contains("track"));
         ASSERT_TRUE(advert["state"].contains("lock"));
         ASSERT_TRUE(advert["state"].contains("cam_id"));
+        ASSERT_TRUE(advert["state"].contains("ai_priority"));
+        ASSERT_TRUE(advert["state"]["ai_priority"]["type"] == "bool");
 
         // lock params: both optional, so {trk} and {class} each validate
         const Json_de& params = advert["actions"]["lock"]["params"];
@@ -83,6 +85,21 @@ int main ()
             Json_de::object(), filled).empty());
         ASSERT_TRUE(!de::comm::capCheckParams(unlock_params,
             Json_de::parse(R"({"trk":7})"), filled).empty());
+    }
+
+    {
+        const Json_de state = de::tracker::buildVisualTrackerState(
+            "cam_b", "detected", "enabled", "trk:7", true);
+        ASSERT_TRUE(state["cam_id"] == "cam_b");
+        ASSERT_TRUE(state["tracking"] == "detected");
+        ASSERT_TRUE(state["ai"] == "enabled");
+        ASSERT_TRUE(state["lock"] == "trk:7");
+        ASSERT_TRUE(state["ai_priority"].is_boolean());
+        ASSERT_TRUE(state["ai_priority"] == true);
+
+        const Json_de off_state = de::tracker::buildVisualTrackerState(
+            "", "stopped", "disabled", "none", false);
+        ASSERT_TRUE(off_state["ai_priority"] == false);
     }
 
     std::cout << "ALL TESTS PASSED" << std::endl;

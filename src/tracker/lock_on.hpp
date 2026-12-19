@@ -44,6 +44,7 @@ struct LockConfig
 {
     int    class_reacquire_frames = 15;   // absent frames before a class lock takes another track
     int    reseed_cooldown_frames = 10;   // min observation frames between re-seeds while the pixel tracker is not (yet) tracking
+    bool   ai_enabled = true;
     bool   drift_correction = false;      // re-seed when the pixel tracker centre drifts away from the locked track (ai_priority)
     double drift_distance = 0.2;          // fraction of the image diagonal
 };
@@ -121,6 +122,7 @@ public:
 
     bool onObservations (const de::ai::ObservationFrame& frame, const PixelTrackerState& tracker, LockBox& seed)
     {
+        if (!m_config.ai_enabled) return false;
         if (m_mode == Mode::NONE) return false;
 
         if (m_seeded) ++m_frames_since_seed;
@@ -201,6 +203,35 @@ private:
     int         m_absent_frames = 0;
     int         m_frames_since_seed = 0;
 };
+
+constexpr const char* TRACKER_LOCAL_AI_PRIORITY = "ai_priority";
+
+inline void armTrackingLock (CLockOn& lock, const bool ai_priority)
+{
+    if (ai_priority)
+    {
+        lock.lockClass("");
+    }
+    else
+    {
+        lock.unlock();
+    }
+}
+
+inline uint32_t aiPriorityToLocalValue (const bool ai_priority)
+{
+    return ai_priority ? 1u : 0u;
+}
+
+inline bool aiPriorityFromLocal (const nlohmann::json& local_config, const bool config_default)
+{
+    if (!local_config.is_object() || !local_config.contains(TRACKER_LOCAL_AI_PRIORITY)) return config_default;
+
+    const nlohmann::json& value = local_config[TRACKER_LOCAL_AI_PRIORITY];
+    if (value.is_boolean()) return value.get<bool>();
+    if (value.is_number_integer() || value.is_number_unsigned()) return value.get<int>() != 0;
+    return config_default;
+}
 
 }
 }

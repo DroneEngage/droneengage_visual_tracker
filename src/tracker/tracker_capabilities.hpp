@@ -37,6 +37,7 @@ constexpr const char* TRK_CAP_W             = "w";
 constexpr const char* TRK_CAP_H             = "h";
 constexpr const char* TRK_CAP_TRACKING      = "tracking";
 constexpr const char* TRK_CAP_AI            = "ai";
+constexpr const char* TRK_CAP_AI_PRIORITY   = "ai_priority";
 constexpr const char* TRK_CAP_LOCK          = "lock";
 
 /**
@@ -61,6 +62,20 @@ inline std::string visualTrackerNamespace (const std::string& cam_id)
     ns += ok ? l : '_';
   }
   return ns;
+}
+
+inline nlohmann::json buildVisualTrackerState (const std::string& cam_id,
+                                               const std::string& tracking,
+                                               const std::string& ai,
+                                               const std::string& lock,
+                                               const bool ai_priority)
+{
+  return nlohmann::json::object({
+      {TRK_CAP_CAM_ID, cam_id},
+      {TRK_CAP_TRACKING, tracking},
+      {TRK_CAP_AI, ai},
+      {TRK_CAP_AI_PRIORITY, ai_priority},
+      {TRK_CAP_LOCK, lock}});
 }
 
 inline nlohmann::json buildVisualTrackerAdvert (const std::string& version,
@@ -122,6 +137,8 @@ inline nlohmann::json buildVisualTrackerAdvert (const std::string& version,
       .values({"lost", "detected", "enabled", "stopped", "config"}));
   advert.state(TRK_CAP_AI, de::comm::CCapParam(de::comm::CAP_TYPE_ENUM)
       .values({"lost", "detected", "enabled", "disabled"}));
+  advert.state(TRK_CAP_AI_PRIORITY, de::comm::CCapParam(de::comm::CAP_TYPE_BOOL)
+      .desc("true when the tracker may use AI observations"));
   advert.state(TRK_CAP_LOCK, de::comm::CCapParam(de::comm::CAP_TYPE_STRING)
       .desc("none | trk:<id> | class:<label> | class:*"));
 

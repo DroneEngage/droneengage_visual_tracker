@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "../de_common/de_databus/configFile.hpp"
+#include "../de_common/de_databus/localConfigFile.hpp"
 #include "../de_common/de_databus/messages.hpp"
 #include "../de_common/helpers/colors.hpp"
 #include "../de_common/de_platform/de_sim_gate.hpp"
@@ -528,6 +529,9 @@ bool CTrackerMain::readConfigParameters() {
               << std::endl;
   }
 
+  m_ai_priority = de::tracker::aiPriorityFromLocal(
+      de::CLocalConfigFile::getInstance().GetConfigJSON(), m_ai_priority);
+
   std::cout << _INFO_CONSOLE_TEXT
             << "frames_to_skip_between_messages: " << _LOG_CONSOLE_BOLD_TEXT
             << m_frames_to_skip_between_messages << _INFO_CONSOLE_TEXT
@@ -643,9 +647,12 @@ void CTrackerMain::enableTracking() {
   // this state means I will accept start tracking point.
   // this is not a real start for the tracker core.
   m_tracker_status = TrackingTarget_STATUS_TRACKING_ENABLED;
-  
-  // accept the first confirmed track of any class as the lock target
-  lockClass("");
+
+  // with ai_priority, accept the first confirmed track of any class as the lock target
+  {
+    std::lock_guard<std::mutex> lock(m_lock_mutex);
+    de::tracker::armTrackingLock(m_lock, m_ai_priority);
+  }
 
   // ACK
   m_tracker_facade.sendTrackingTargetStatus(std::string(""), m_tracker_status);
@@ -659,6 +666,23 @@ void CTrackerMain::stopTracking() {
   m_tracker.get()->stop();
   
   unlock();
+
+  m_tracker_facade.sendTrackingTargetStatus(std::string(""), m_tracker_status);
+  publishCapabilityState();
+}
+
+void CTrackerMain::setAiPriority(const bool priority) {
+  m_ai_priority = priority;
+
+  de::CLocalConfigFile& local_config_file = de::CLocalConfigFile::getInstance();
+  local_config_file.ModifyNumericField(de::tracker::TRACKER_LOCAL_AI_PRIORITY,
+                                       de::tracker::aiPriorityToLocalValue(priority));
+  local_config_file.apply();
+
+  if (priority && m_tracker_status == TrackingTarget_STATUS_TRACKING_ENABLED) {
+    std::lock_guard<std::mutex> lock(m_lock_mutex);
+    if (!m_lock.locked()) de::tracker::armTrackingLock(m_lock, true);
+  }
 
   m_tracker_facade.sendTrackingTargetStatus(std::string(""), m_tracker_status);
   publishCapabilityState();
@@ -933,6 +957,7 @@ de::tracker::LockConfig CTrackerMain::currentLockConfig() const {
   de::tracker::LockConfig c;
   c.class_reacquire_frames = m_lock_class_reacquire_frames;
   c.reseed_cooldown_frames = m_lock_reseed_cooldown_frames;
+  c.ai_enabled = m_ai_priority;
   c.drift_correction = m_ai_priority;
   c.drift_distance = m_ai_priority_distance_threshold;
   return c;
@@ -1016,11 +1041,12 @@ void CTrackerMain::publishCapabilityState() {
   }
   m_tracker_facade.publishState(
       de::tracker::visualTrackerNamespace(m_cam_id),
-      Json_de::object(
-          {{de::tracker::TRK_CAP_CAM_ID, m_cam_id},
-           {de::tracker::TRK_CAP_TRACKING, trackingStateName(m_tracker_status)},
-           {de::tracker::TRK_CAP_AI, aiStateName(m_ai_tracker_status)},
-           {de::tracker::TRK_CAP_LOCK, lock_state}}));
+      de::tracker::buildVisualTrackerState(
+          m_cam_id,
+          trackingStateName(m_tracker_status),
+          aiStateName(m_ai_tracker_status),
+          lock_state,
+          m_ai_priority));
 }
 
 /**
